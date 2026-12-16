@@ -58,7 +58,7 @@ export function workshop(ui) {
         'studio',
         'monitor',
         'Orca desktop',
-        u.studio ? 'Open desktop · Plug-ins & OrcaCloud' : 'Set up desktop plug-ins',
+        u.studio ? 'Open desktop · Plug-ins & OrcaCloud' : 'Check desktop status · Plug-ins',
       ) +
       '</section>'
     )
@@ -254,8 +254,8 @@ export function workshop(ui) {
       'Orca desktop',
       (ready
         ? btn('connect-studio', 'Open desktop', 'monitor', 'wide primary')
-        : note('Desktop is offline. Run this in your ForgeSlicer directory on Unraid.', 'monitor') +
-          '<pre class="setup-line">bash tools/unraid.sh install --studio</pre>' +
+        : note('Orca starts with ForgeSlice. Checking for the desktop automatically…', 'monitor') +
+          '<p>If it stays offline, run this in the project folder on your Docker host.</p><pre class="setup-line">docker compose up -d --no-deps --no-build --pull never studio</pre>' +
           btn('studio', 'Check again', 'refresh-cw', 'wide')) +
         '<p>Browse on your phone, then use the same OrcaCloud account in the desktop Plugins window. Choose Linux x86-64 or universal builds.</p>' +
         '<a class="button wide" href="' +
@@ -274,6 +274,27 @@ export function workshop(ui) {
         '<p>Rotate your phone for more space. Tap Zoom to pan. The desktop and account stay open after you disconnect.</p>' +
         link(guide, 'Setup & compatibility'),
     )
+    if (ready) return
+    const active = captureView()
+    const check = async () => {
+      if (!active()) return
+      if (!document.hidden) {
+        try {
+          const state = await api('updates')
+          if (!active()) return
+          if (state.studio) {
+            current().updates = state
+            if ($('#systems')) $('#systems').innerHTML = summary()
+            studioHelp(true)
+            return
+          }
+        } catch (e) {
+          if (e.status === 401 && active()) return report(e)
+        }
+      }
+      if (active()) setTimeout(check, 4000)
+    }
+    setTimeout(check, 3000)
   }
   async function exchange() {
     const active = captureView()

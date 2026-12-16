@@ -1,3 +1,5 @@
+import { catalogConnections } from './connections.js'
+import { featuredModels } from './featured.js'
 import { operations } from './operations.js'
 import { plates } from './plates.js'
 import { workshop } from './workshop.js'
@@ -295,6 +297,7 @@ function cards(items, type, offset = 0) {
     .join('')
 }
 function discover() {
+  if (routeId === 'featured') return featured.gallery()
   if (routeId === 'nexprint') {
     nex.mount(db.nexprint_inbox)
     return
@@ -328,9 +331,10 @@ function homePicks() {
         ['arc', 'orbit', 'comb', 'loft', 'axis'].indexOf(b.id),
     )
   $('#results').innerHTML =
-    plateTools.recent() + `<button class="hero" data-action="sample" data-v="helix"><div class="pitch"><div class="eyebrow">${i('layers', 14)} FORGESLICE ORIGINAL</div><h2>Helix Planter</h2><p>Spiral flutes, one seamless print.</p><span class="herocta">View model ${i('arrow-right', 16)}</span></div><img src="/static/gallery/hero.webp" alt=""></button>
+    plateTools.recent() + `<div id="discover-featured"></div><button class="hero" data-action="sample" data-v="helix"><div class="pitch"><div class="eyebrow">${i('layers', 14)} FORGESLICE ORIGINAL</div><h2>Helix Planter</h2><p>Spiral flutes, one seamless print.</p><span class="herocta">View model ${i('arrow-right', 16)}</span></div><img src="/static/gallery/hero.webp" alt=""></button>
   <div class="headline minor"><h2>Starter collection</h2>${btn('collection', 'View all', 'chevron-right', 'link reverse')}</div>
   <div class="grid">${cards(items, 'sample')}</div>`
+  featured.mount(source)
 }
 async function doSearch(force = true, retry = false) {
   const token = ++searchSeq
@@ -442,6 +446,17 @@ function unsupported(error, url) {
       `<p>Open the site, save the STL or 3MF to Files, then import it here.</p>${link(url, 'Open original')}${uploadBtn('Choose a file', 'primary wide')}`,
   )
 }
+async function openRemote(m) {
+  if (!m) return
+  sheet(m.title, spinner)
+  const heading = $('.sheethead', modal)
+  try {
+    const detail = await api('detail?' + params({ provider: m.provider, model_id: m.id }))
+    if (modal.open && heading.isConnected) remoteDetail(detail)
+  } catch (e) {
+    if (modal.open && heading.isConnected) unsupported(e, m.url)
+  }
+}
 function remoteDetail(m) {
   activeRemote = m
   sheet(
@@ -512,7 +527,8 @@ function details(m, isSample) {
 }
 async function take(provider, model_id, file_id = '') {
   const found = db.models.find(
-    (x) => x.provider === provider && x.source_id === model_id && x.source_file === file_id,
+    (x) => x.provider === provider && x.source_id === model_id && x.source_file === file_id &&
+      (provider !== 'manyfold' || x.url === db.connections.manyfold.url + '/models/' + model_id),
   )
   if (found) return found
   const m = await api('import', { provider, model_id, file_id })
@@ -1193,7 +1209,7 @@ function settings() {
     ${db.profiles.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}<small>${esc(p.type)} · ${p.fields.length} settings</small></span>${ib('del-profile', 'trash-2', 'Delete profile', p.id)}</div>`).join('')}
     ${db.presets.length ? '<h3 class="gap">Saved setups</h3>' : ''}
     ${db.presets.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}</span>${ib('del-preset', 'trash-2', 'Delete setup', p.id)}</div>`).join('')}</section></div>
-    <div><div class="headline minor"><h2>Search sources</h2></div><section class="panel pad">${db.providers.map((s) => `<div class="divided"><div class="row"><strong class="grow">${esc(s.name)}</strong><span class="pill ${s.enabled ? 'ready' : ''}">${s.enabled ? 'Enabled' : 'Setup needed'}</span></div><p>${esc(s.hint)}</p></div>`).join('')}</section>
+    <div><div class="headline minor"><h2>Search sources</h2></div><section class="panel">${featured.preference()}</section><section class="panel pad">${db.providers.map(connections.row).join('')}</section>
     ${group(
       'Connections',
       pairs([
@@ -1206,7 +1222,7 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.4.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
@@ -1244,7 +1260,30 @@ const studio = workshop({
   apply: changes => { Object.assign(draft.options, changes); updateSetup('Mobile add-ons') },
   imported: m => { db.models.unshift(m); startDraft(m) },
 })
+const featured = featuredModels({
+  $, api, btn, ib, esc, i, page, navTo, current: () => db, getLS, saveLS, date, thumb,
+  openModel: openRemote, nex, toast, report,
+})
+const connections = catalogConnections({
+  $, api, esc, btn, opt, sheet, toast, close, confirmAction, current: () => db,
+  updated: (id, response, visible) => {
+    db.providers = response.providers
+    db.connections[id] = response.connection
+    savedSearch = null
+    featured.reset()
+    if (source === id && !find('providers', id)?.enabled) source = 'all'
+    if (route === 'settings') settings()
+    if (visible && route === 'discover' && !routeId) {
+      source = find('providers', id)?.enabled ? id : 'all'
+      searchPage = 1
+      query = ''
+      discover()
+    }
+  },
+})
 const actions = {
+  ...connections.actions,
+  ...featured.actions,
   ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast}),
   ...studio.actions,
   ...plateTools.actions,
@@ -1281,6 +1320,7 @@ const actions = {
   source: (v) => {
     const s = find('providers', v)
     if (s?.browser) return nex.open($('#search input').value.trim())
+    if (s && !s.enabled && db.connections[v]) return connections.edit(v)
     if (s && !s.enabled) {
       sheet(s.name, note(esc(s.hint)) + btn('settings', 'Open settings', 'settings', 'wide'))
       return
@@ -1290,7 +1330,11 @@ const actions = {
     sourcesBar()
     query = $('#search input').value.trim()
     if (query) doSearch()
-    else $('#search input').focus()
+    else {
+      searchSeq++
+      homePicks()
+      if (!$('#featured')) $('#search input').focus()
+    }
   },
   clear: () => {
     query = ''
@@ -1311,17 +1355,7 @@ const actions = {
   },
   sample: (v) => details(find('samples', v), true),
   local: (v) => details(find('models', v), false),
-  remote: async (v) => {
-    const m = entries[v]
-    sheet(m.title, spinner)
-    const header = $('.sheethead', modal)
-    try {
-      const detail = await api('detail?' + params({ provider: m.provider, model_id: m.id }))
-      if (modal.open && header.isConnected) remoteDetail(detail)
-    } catch (e) {
-      if (modal.open && header.isConnected) unsupported(e, m.url)
-    }
-  },
+  remote: (v) => openRemote(entries[v]),
   'take-file': async (v) => {
     const r = activeRemote
     const m = await take(r.provider, r.id, r.files[v].id)
@@ -1442,6 +1476,7 @@ const actions = {
   'full-cam': () => $('#feed').classList.toggle('full'),
   logout: async () => {
     await api('logout', {})
+    featured.reset()
     nex.forget()
     plateTools.reset()
     studio.forget()
@@ -1487,6 +1522,9 @@ document.addEventListener('submit', (e) => {
         break
       case 'nex-search':
         nex.search(body.term.trim())
+        break
+      case 'catalog-form':
+        await connections.submit(form, body, e.submitter?.value !== 'save')
         break
       case 'edit-model':
         await api('models/' + form.dataset.id, body, 'PATCH')

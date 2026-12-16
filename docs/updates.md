@@ -1,6 +1,6 @@
 # OrcaSlicer, plug-ins and updates on Unraid
 
-ForgeSlice 0.4.0 has two ways to use Orca. **Prepare** uses the mobile controls and a fresh command-line process for every plate. **Orca desktop** runs the Linux desktop application in another container. They share a version and an exchange folder. Each has its own settings.
+ForgeSlice 0.5.0 has two ways to use Orca. **Prepare** uses the mobile controls and a fresh command-line process for every plate. **Orca desktop** runs the Linux desktop application in another container. They share a version and an exchange folder. Each has its own settings.
 
 | I want to | Where to go |
 | --- | --- |
@@ -16,15 +16,15 @@ ForgeSlice 0.4.0 has two ways to use Orca. **Prepare** uses the mobile controls 
 Use the Unraid terminal in your existing private ForgeSlicer checkout. Save desktop projects, close the desktop connection, wait for idle printers and jobs, and [back up existing data](docker.md) first. Keep your Compose project name, volume settings, `.env` and overrides. Update a Git checkout with `git pull --ff-only`. ZIP users should update the source files in place and skip the Git command.
 
 ```bash
-bash tools/unraid.sh install --studio --timer
+bash tools/unraid.sh install
 bash tools/unraid.sh status
 ```
 
 The installer reuses your `.env`, builds with the previous service still running and checks service health before reporting success. On a failed switch it attempts to restart the former image. For upgrades from versions before 0.3, check printers manually first because those versions lack the host idle check. An offline printer can defer maintenance. Check **Settings → Workshop health → Check printers** and remove unused simulator entries.
 
 - For a fresh install include `--bind 192.168.1.50` with **your Unraid server's LAN address**. With no address the default is localhost. Read the generated key privately with `docker compose exec forgeslice cat /data/access-key`. Use the [simulator steps](../README.md#first-run-on-unraid) to test before adding a real printer.
-- `--studio` starts the optional Orca desktop. Omitting it keeps an already running desktop. Stop it with `docker compose --profile studio stop studio` after saving work.
-- `--timer` installs a persistent Unraid schedule and polls once. Use a private, root-owned checkout under `/mnt/` without spaces. Restrict access to the checkout, its parents, overrides and environment to trusted administrators. The timer runs host commands as root. Disable any separate User Scripts schedule first. If timer setup fails, the app can still run. Use `bash tools/unraid.sh timer-on` to retry or `bash tools/unraid.sh timer-off` to remove the managed schedule. No host commands run in the web process.
+- Standard installs and upgrades start the web service and Orca desktop together. The old `--studio` flag still works. For a web-only install use `bash tools/unraid.sh install --web-only`. If the desktop is running, save work and run `docker compose stop studio` first. To bring it back with the current image, run `docker compose up -d --no-deps --no-build --pull never studio`.
+- Adding `--timer` to the install command installs a persistent Unraid schedule and polls once. Use a private, root-owned checkout under `/mnt/` without spaces. Restrict access to the checkout, its parents, overrides and environment to trusted administrators. The timer runs host commands as root. Disable any separate User Scripts schedule first. If timer setup fails, the app can still run. Use `bash tools/unraid.sh timer-on` to retry or `bash tools/unraid.sh timer-off` to remove the managed schedule. No host commands run in the web process.
 - The timer polls every five minutes. **Manual checks** remains the default. Select **Settings → OrcaSlicer version → Notify me in ForgeSlice** to keep the desktop available. To allow **Update when idle**, stop the desktop first. A running desktop pauses unattended upgrades to protect unsaved work. The timer updates the Orca engine in your checked-out app. New ForgeSlice source versions still need a pull and install.
 - On other Linux hosts omit `--timer` and use the [manual schedule](#connect-the-host-timer) if desired.
 
@@ -43,8 +43,8 @@ Only use a completed snapshot with `SHA256SUMS`. It contains credentials, privat
 ### Restore into empty storage
 
 1. Disable the timer and keep the original volumes intact. Use a separate private host or clean installation with new, empty volumes. Before starting any services, review `environment` for host-specific addresses, paths and credentials. Restore the reviewed values to `.env` and copy `orca.local` into `docker/`. Keep the same ForgeSlice source revision when possible.
-2. Build and create the stopped services with `docker compose --profile studio build forgeslice` and `docker compose --profile studio create --no-build --pull never forgeslice studio`. Run `bash tools/unraid.sh restore-empty /absolute/path/to/your/snapshot` from the project folder. Use only your own trusted archives. The script checks checksums, requires stopped containers and empty destination folders, then extracts the data as the application user with networking disabled. It leaves the services stopped and your host configuration unchanged.
-3. If any command fails, inspect the destination before retrying. On success run `docker compose --profile studio up -d --no-build --pull never --wait --wait-timeout 240 forgeslice studio`, then `docker compose exec -T forgeslice python -m app.updates release` to clear the backed-up maintenance lock. Review the update policy and any pending requests before enabling a timer. Check your library and re-slice a sample before using a real printer.
+2. Build and create the stopped services with `docker compose build forgeslice` and `docker compose create --no-build --pull never forgeslice studio`. Run `bash tools/unraid.sh restore-empty /absolute/path/to/your/snapshot` from the project folder. Use only your own trusted archives. The script checks checksums, requires stopped containers and empty destination folders, then extracts the data as the application user with networking disabled. It leaves the services stopped and your host configuration unchanged.
+3. If any command fails, inspect the destination before retrying. On success run `docker compose up -d --no-build --pull never --wait --wait-timeout 240 forgeslice studio`, then `docker compose exec -T forgeslice python -m app.updates release` to clear the backed-up maintenance lock. Review the update policy and any pending requests before enabling a timer. Check your library and re-slice a sample before using a real printer.
 
 The deployment uses Linux x86-64, Docker Compose v2, one installation per host, and the image tags `forgeslice:local`, `forgeslice:candidate`, `forgeslice:prior` and `forgeslice:previous`. Leave enough Docker storage for two images, build cache, working files and backups.
 
@@ -64,7 +64,7 @@ In a ready slice, choose **Plate cost & pricing**. Set the spool price in Prepar
 
 Use a private HTTPS address or VPN. In Nginx Proxy Manager enable **Websockets Support**, preserve Host including the port, pass the original scheme and [trust only your reverse proxy](docker.md#private-https-and-iphone-setup). Use a modern browser. The desktop has no published VNC port. Each connection requires an active ForgeSlice session and a matching web origin. One user can control the desktop at a time.
 
-1. Choose **Settings → Orca desktop → Open desktop**. Complete Orca's setup wizard if it appears. Rotate to landscape, tap **Zoom** to pan at native size and **Fit** to return. Tap a field in the desktop before typing in the phone's bottom input.
+1. Choose **Settings → Orca desktop**. Leave the panel open during startup. When **Open desktop** appears, tap it. Complete Orca's setup wizard if it appears. Rotate to landscape, tap **Zoom** to pan at native size and **Fit** to return. Tap a field in the desktop before typing in the phone's bottom input.
 2. Open **Plugins** in the Orca menu, then **Browse plugins**. Use Orca's own account UI if prompted. Cloud login, subscriptions and availability depend on OrcaCloud and the Linux build. A provider requiring a separate browser or device callback may need a normal desktop sign-in. ForgeSlice has no independent OrcaCloud login or subscription service.
 3. For a trusted local .py or .whl up to 32 MiB, tap **Check a local plug-in**. Review the SHA-256 fingerprint and available platform metadata, then tap **Copy to desktop**. ForgeSlice checks wheel tags against the Linux platform and embedded Python. Plain Python files have no wheel tags. Neither check verifies trust, dependencies or runtime behavior. In Orca select **Install local plugin** and choose the file in `/exchange`. With Orca's file dialog open, tap the folder icon and choose **Type /exchange/ in Orca**. You can also use Ctrl+L or the location field to enter a path. The upload only copies a file. Check the author and permissions in Orca before installing it.
 4. Configure, enable, disable, update or remove plug-ins in Orca's own manager. Check its **Diagnostics** tab after changes. Linux wheel support, account requirements, optional libraries, CPU rendering and hardware integrations vary. Test each plug-in on a disposable model before using it for a print. The [official guide](https://www.orcaslicer.com/wiki/plugins_getting_started/) describes the interface.
@@ -119,8 +119,8 @@ Run these commands individually from the project on an idle host. A rollback cha
 | --- | --- |
 | `bash tools/update-orca.sh --update` | Check and install the latest supported stable release once |
 | `bash tools/update-orca.sh --rollback` | Restore the retained image after checking that the app and printers are idle |
-| `docker compose --profile studio ps` | Inspect running services and health |
-| `docker compose --profile studio logs --tail 80 studio` | Check the desktop if its window is unavailable |
+| `docker compose ps` | Inspect running services and health |
+| `docker compose logs --tail 80 studio` | Check the desktop if its window is unavailable |
 | `bash tools/update-orca.sh --rescue` | Emergency recovery if the web service cannot start. Check all printers and jobs manually first. This bypasses the offline application's idle checks. |
 
 Rollback disables automatic upgrades. Avoid pruning the previous image or deleting named volumes. If needed, disable the host timer and restore the known working source and storage backups.

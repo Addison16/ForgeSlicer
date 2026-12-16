@@ -96,7 +96,7 @@ export function plates(ui) {
       ['Layer height', opt.layer + ' mm'],
       ['Copies', opt.copies],
     ])}</div>
-    <p>Save this plate and its SimpleAF settings for OrcaSlicer. Download it to your phone or copy it to the optional desktop. No print will start.</p>
+    <p>Save this plate and its SimpleAF settings for OrcaSlicer. Download it to your phone or copy it to the Orca desktop. No print will start.</p>
     ${btn('create-project', 'Build 3MF', 'file-box', 'wide primary')}`,
     )
   }
@@ -110,7 +110,7 @@ export function plates(ui) {
     </div>
     <div class="row equal gap">
        <a class="button primary" href="/api/jobs/${j.id}/project" download>${i('download')} Save 3MF</a>
-       ${btn(folder ? 'copy-project' : 'studio', folder ? 'To desktop' : 'Desktop setup', 'monitor', '', j.id)}
+       ${btn(folder ? 'copy-project' : 'studio', folder ? 'To desktop' : 'Desktop status', 'monitor', '', j.id)}
     </div>
     <div class="panel pad"><h2>Project details</h2>
       ${pairs([

@@ -4,7 +4,21 @@
 
 [Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
 
-## New in ForgeSlice 0.4.0
+## New in ForgeSlice 0.5.0
+
+- **Settings → Search sources → Connect Manyfold** lets you enter a server address, choose read access, test the connection and save it from your phone. **Connect Thingiverse** accepts an app token. Changes take effect immediately. See [catalog setup](docs/sources.md#connecting-your-own-library).
+- **Discover → Featured models** combines Printables features, Thingiverse features when connected and rotating ForgeSlice picks from GitHub. Swipe through models or choose **View all** to filter by site and browse Trending on Nexprint.
+- **Orca desktop** starts with the web app on standard Compose and Unraid installs. The phone checks for readiness automatically. Sign in to OrcaCloud and choose trusted plug-ins inside Orca.
+
+To update an existing Git installation, save any desktop projects, disconnect, back up your data and wait for idle printers and jobs. In the original ForgeSlicer directory run the following once.
+
+```bash
+git pull --ff-only && bash tools/unraid.sh install
+```
+
+Keep the same `.env` and data volumes. The installer also starts the desktop on upgrades from web-only setups. Use `--web-only` if you prefer to leave it off. The [Unraid update timer](docs/updates.md#unraid-commands) is optional. Unattended Orca updates pause while the desktop is running.
+
+## More workshop tools
 
 - **Discover** shows matching library files first. Each site fills in as it responds, and you can retry just the unavailable catalogs.
 - **Prepare → Export editable 3MF** carries the arranged plate, material, copies and SimpleAF settings to desktop Orca. Save the project to your phone or send it to the shared folder. On return, **Compare settings** lets you select which supported print settings to reuse.
@@ -16,7 +30,7 @@
 
 - **Settings → OrcaSlicer** shows the installed engine and checks stable releases. An optional [Unraid timer](docs/updates.md#connect-the-host-timer) enables one-tap Docker updates, idle checks and image rollback.
 - **Settings → Mobile add-ons** lets you install and review small tools that change plate settings. Apply one in Prepare.
-- **Settings → Orca desktop** opens an optional Linux desktop from your phone. Manage OrcaCloud and local plug-ins inside Orca and exchange models with the library. Desktop plug-ins stay separate from the mobile slice queue. [Setup and limitations](docs/updates.md#desktop-plug-ins).
+- **Settings → Orca desktop** opens the Linux desktop from your phone. Manage OrcaCloud and local plug-ins inside Orca and exchange models with the library. Desktop plug-ins stay separate from the mobile slice queue. [Setup and limitations](docs/updates.md#desktop-plug-ins).
 
 ## First run on Unraid
 

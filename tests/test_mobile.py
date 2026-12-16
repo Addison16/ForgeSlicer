@@ -1,6 +1,7 @@
 """Phone-sized Chromium or WebKit to OrcaSlicer and a local Moonraker simulator."""
 
 import io
+import json
 import os
 import socket
 import subprocess
@@ -8,7 +9,9 @@ import sys
 import tempfile
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
@@ -83,22 +86,204 @@ class Mobile(unittest.TestCase):
             is_mobile=True,
             # Intercepted catalog fixtures must be isolated from the PWA fetch handler.
             service_workers="block"
-            if self._testMethodName.startswith(("test_partial_search", "test_nexprint"))
+            if self._testMethodName.startswith(("test_partial_search", "test_nexprint", "test_featured"))
             else "allow",
         )
         self.addCleanup(p.close)
         self.errors = []
         p.on("pageerror", lambda err: self.errors.append(str(err)))
         p.set_default_timeout(10000)
+        if self._testMethodName.startswith("test_featured"):
+            self.feed_calls = []
+            p.route("**/api/featured/**", self.featured_route)
+        else:
+            p.add_init_script("localStorage.setItem('forge.featured', 'false')")
         p.goto(self.url)
         p.fill("[name=password]", self.env["FORGESLICE_PASSWORD"])
         p.click("#login button")
         p.wait_for_selector(".hero")
+        if self._testMethodName.startswith("test_featured"):
+            p.wait_for_selector('#pick-list[aria-busy="false"]')
 
     def act(self, action, val=None):
         self.p.locator(
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
+
+    def test_manyfold_connect_import_and_slice(self):
+        # Exercise the actual HTTP adapter and storage against an isolated catalog.
+        class Catalog(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                path = urlsplit(self.path).path
+                base = "/models/axis"
+                part = base + "/model_files/first"
+                raw = base + "/raw/axis.stl"
+                model = {"@id": base, "name": "Axis", "hasPart": [{"@id": part, "name": "axis.stl"}]}
+                if self.headers.get("Authorization") != "Bearer local-test-only":
+                    return self.send_error(401)
+                if path == raw:
+                    body = (ROOT / "samples" / "axis.stl").read_bytes()
+                    content_type = "model/stl"
+                else:
+                    data = {"/models": {"member": [model]}, base: model, part: {"contentUrl": raw}}
+                    if (
+                        path not in data
+                        or self.headers.get("Accept") != "application/vnd.manyfold.v0+json"
+                    ):
+                        return self.send_error(404)
+                    body = json.dumps(data[path]).encode()
+                    content_type = "application/vnd.manyfold.v0+json"
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        catalog = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Catalog))
+        thread = Thread(target=catalog.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(catalog.shutdown)
+        address = f"http://127.0.0.1:{catalog.server_port}"
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 720})
+        self.act("source", "manyfold")
+        p.wait_for_selector("#catalog-form")
+        self.act("close")
+        self.act("settings")
+        self.act("connect-catalog", "manyfold")
+        p.fill("#catalog-form [name=url]", address + "/api/")
+        p.click("#catalog-form [value=test]")
+        p.wait_for_selector("#sheet .problem:not(:empty)")
+        p.select_option("#catalog-form [name=auth]", "token")
+        p.fill("#catalog-form [name=token]", "local-test-only")
+        p.click("#catalog-form [value=test]")
+        p.wait_for_selector('#catalog-result:has-text("Connection successful")')
+        self.assertTrue(
+            p.evaluate(
+                "document.querySelector('#sheet').scrollWidth <= document.querySelector('#sheet').clientWidth"
+            )
+        )
+        p.click("#catalog-form [value=save]")
+        p.wait_for_selector('[data-action=connect-catalog]:has-text("Edit Manyfold")')
+        p.reload()
+        self.act("connect-catalog", "manyfold")
+        self.assertEqual(p.locator("#catalog-form [name=url]").input_value(), address)
+        self.assertEqual(p.locator("#catalog-form [name=auth]").input_value(), "keep")
+        self.assertNotIn("local-test-only", p.content() + p.evaluate("JSON.stringify(localStorage)"))
+        self.act("close")
+        p.click('nav a[href="#discover"]')
+        self.act("source", "manyfold")
+        p.fill("#search input", "Axis")
+        p.click("#search [type=submit]")
+        self.act("remote", "0")
+        self.act("take-file", "0")
+        p.wait_for_selector("#fitmsg.good")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        self.assertEqual(p.locator("#slider").get_attribute("max"), "100")
+        self.act("settings")
+        self.act("connect-catalog", "manyfold")
+        self.act("reset-catalog", "manyfold")
+        self.act("confirm")
+        p.wait_for_selector('[data-action=connect-catalog]:has-text("Connect Manyfold")')
+        self.assertFalse(self.errors)
+
+    def test_featured_gallery(self):
+        p = self.p
+        self.assertEqual(p.locator(".feature-card").count(), 2)
+        self.assertIn("saved", p.locator(".feature-status").inner_text())
+        for width in (320, 390, 844, 1420):
+            p.set_viewport_size({"width": width, "height": 740})
+            self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), width)
+        p.set_viewport_size({"width": 320, "height": 720})
+        self.act("feature-all")
+        p.wait_for_selector(".feature-top")
+        p.wait_for_selector('#pick-list[aria-busy="false"]')
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
+        self.act("feature-source", "github")
+        p.wait_for_selector(".feature-card")
+        self.assertEqual(p.locator(".feature-card").count(), 1)
+        self.assertIn("ForgeSlice pick", p.locator(".feature-origin").inner_text())
+        self.act("feature-refresh")
+        p.wait_for_selector('#pick-list[aria-busy="false"]')
+        self.assertTrue(any("github?refresh=true" in u for u in self.feed_calls))
+        self.act("feature-source", "printables")
+        p.wait_for_selector(".feature-card")
+        self.assertIn("<tray>", p.locator(".feature-title").inner_text())
+        p.route(
+            "**/api/detail?**",
+            lambda r: r.fulfill(
+                json={
+                    **self.feature_fixture("printables"),
+                    "files": [{"name": "tray.stl", "id": "44", "size": 210}],
+                }
+            ),
+        )
+        self.act("feature-open")
+        p.wait_for_selector('[data-action="take-file"]')
+        self.assertIn("tray.stl", p.locator("dialog").inner_text())
+        self.assertIn("CC0", p.locator("dialog").inner_text())
+        self.act("close")
+        p.route(
+            "https://www.nexprint.com/**", lambda r: r.fulfill(content_type="text/html", body="Catalog")
+        )
+        self.act("feature-nex")
+        p.wait_for_selector("#nex-frame")
+        self.assertEqual(
+            p.locator("#nex-out").get_attribute("href"), "https://www.nexprint.com/en/models"
+        )
+        self.act("discover")
+        p.wait_for_selector(".hero")
+        self.act("settings")
+        self.act("feature-toggle")
+        p.wait_for_selector("[data-action=feature-toggle][aria-pressed=false]")
+        visited = len(self.feed_calls)
+        p.click('nav a[href="#discover"]')
+        p.wait_for_selector(".hero")
+        self.assertFalse(p.locator("#featured").count())
+        self.assertEqual(len(self.feed_calls), visited)
+        self.assertFalse(self.errors)
+
+    def test_featured_outage(self):
+        p = self.p
+        self.act("source", "github")
+        p.wait_for_selector('[data-action="feature-retry"]')
+        self.assertTrue(p.locator(".hero").is_visible())
+        self.act("feature-retry")
+        p.wait_for_selector('[data-action="feature-retry"]')
+        self.assertTrue(any("github?refresh=true" in u for u in self.feed_calls))
+        self.act("source", "all")
+        p.wait_for_selector(".feature-card")
+        self.assertIn("GitHub unavailable", p.locator(".feature-status").inner_text())
+        self.assertIn("Printables", p.locator(".feature-origin").inner_text())
+        self.assertFalse(self.errors)
+
+    @staticmethod
+    def feature_fixture(provider):
+        return dict(
+            id="88",
+            provider=provider,
+            creator="Designer",
+            license="CC0",
+            image="/static/gallery/helix.webp",
+            url="https://example.test/detail",
+            title="Small <tray> and holder",
+        )
+
+    def featured_route(self, r):
+        self.feed_calls.append(r.request.url)
+        provider = urlsplit(r.request.url).path.split("/")[-1]
+        if self._testMethodName == "test_featured_outage" and provider == "github":
+            return r.fulfill(status=503, json={"detail": "Try later"})
+        r.fulfill(
+            json=dict(
+                items=[self.feature_fixture(provider)], fetched=1711020645, stale=provider == "github"
+            )
+        )
 
     def test_phone_project_handoff(self):
         p = self.p
@@ -172,6 +357,25 @@ class Mobile(unittest.TestCase):
         self.act("estimate")
         self.assertEqual(p.locator('[name="margin"]').input_value(), "20")
         self.assertEqual(p.locator('[name="minutes"]').input_value(), "0")
+        self.assertFalse(self.errors)
+
+    def test_desktop_detects_startup(self):
+        p = self.p
+        self.act("settings")
+        self.act("studio")
+        p.wait_for_selector(".setup-line")
+        self.assertNotIn("--studio", p.locator(".setup-line").inner_text())
+        p.evaluate("""() => {
+          const original = window.fetch.bind(window)
+          window.fetch = async (...args) => {
+            const response = await original(...args)
+            if (args[0] !== '/api/updates') return response
+            const state = await response.json()
+            return Response.json({...state, studio:true})
+          }
+        }""")
+        p.wait_for_selector('[data-action="connect-studio"]')
+        self.assertTrue(p.locator('[data-action="exchange"]').is_visible())
         self.assertFalse(self.errors)
 
     def test_phone_plugin_review(self):

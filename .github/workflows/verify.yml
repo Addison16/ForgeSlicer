@@ -23,7 +23,8 @@ jobs:
           docker compose --profile simulator config --quiet
           docker compose --profile simulator build
           trap 'docker compose --profile studio logs --tail=100 studio' ERR
-          docker compose --profile simulator --profile studio up --no-build -d --wait --wait-timeout 165
+          docker compose config --services | grep -Fx studio
+          docker compose --profile simulator up --no-build -d --wait --wait-timeout 240
           docker compose exec -T forgeslice python - <<'PY'
           import socket
           with socket.socket(socket.AF_UNIX) as client:
@@ -33,7 +34,7 @@ jobs:
           PY
           curl --fail http://127.0.0.1:8486/health
           python tools/desktop_check.py
-          bash tools/unraid.sh install --studio
+          bash tools/unraid.sh install
           bash tools/unraid.sh status
           bash tools/unraid.sh backup "$RUNNER_TEMP"
           test -s "$RUNNER_TEMP"/ForgeSlice-*/SHA256SUMS

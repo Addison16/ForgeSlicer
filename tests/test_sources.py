@@ -42,6 +42,65 @@ class Sources(unittest.IsolatedAsyncioTestCase):
         client.start()
         self.addCleanup(client.stop)
 
+    async def test_featured_printables_and_thingiverse(self):
+        def handler(r):
+            if r.url.host == "api.printables.com":
+                self.assertNotIn("Authorization", r.headers)
+                body = json.loads(r.content)
+                self.assertIn("featured: true", body["query"])
+                self.assertIn("ordering: latest", body["query"])
+                self.assertEqual(body["variables"]["limit"], s.PAGE)
+                model = {"id": "33", "name": "Stacking tray", "user": {"publicUsername": "Maker"}}
+                rows = [model, {**model, "premium": True, "id": "44"}, model, None, {"id": "5"}]
+                return httpx.Response(200, json={"data": {"searchPrints2": {"items": rows}}})
+            self.assertEqual(r.url.host, "api.thingiverse.com")
+            self.assertEqual(r.url.path, "/featured/")
+            self.assertEqual(r.headers["authorization"], "Bearer test-token")
+            return httpx.Response(
+                200,
+                json=[
+                    {"thing": {"id": 77, "name": "Organizer", "description": "private detail"}},
+                    {"id": 23, "name": "Demo", "thumbnail": "https://example.com/image.jpg"},
+                    {"id": 39, "name": "Test", "is_nsfw": True},
+                    {"id": 7, "name": "Hidden", "is_private": True},
+                    {"id": "../45", "name": "Unsafe"},
+                ],
+            )
+
+        self.intercept(handler)
+        source = await s.featured("printables")
+        self.assertEqual([m["id"] for m in source], ["33"])
+        self.assertEqual(source[0]["creator"], "Maker")
+        things = await s.featured("thingiverse")
+        self.assertEqual([m["id"] for m in things], ["77", "23"])
+        self.assertNotIn("description", things[0])
+        self.assertEqual(things[1]["image"], "")
+        with patch.dict(os.environ, {"THINGIVERSE_TOKEN": ""}):
+            with self.assertRaises(s.SourceError):
+                await s.featured("thingiverse")
+        with self.assertRaises(s.SourceError):
+            await s.featured("nexprint")
+
+    async def test_featured_github_is_curated_metadata(self):
+        def handler(r):
+            self.assertEqual(r.url.host, "api.github.com")
+            self.assertNotIn("Authorization", r.headers)
+            if "/nasa/" not in r.url.path:
+                return httpx.Response(429)
+            files = ["Moon - Tycho.stl", "Unknown.stl", "image.jpg"]
+            tree = [
+                {"path": "3D Printing/Moon/" + f, "sha": "a" * 40, "mode": "100644", "size": 400}
+                for f in files
+            ]
+            return httpx.Response(200, json={"sha": "b" * 40, "tree": tree})
+
+        self.intercept(handler)
+        items = await s.featured("github")
+        self.assertEqual([card["title"] for card in items], ["Moon - Tycho"])
+        self.assertNotIn("files", items[0])
+        detail = await s.detail("github", items[0]["id"])
+        self.assertEqual(detail["files"][0]["id"], "a" * 40)
+
     def test_public_settings(self):
         data = json.dumps(s.providers())
         self.assertNotIn("test-token", data)

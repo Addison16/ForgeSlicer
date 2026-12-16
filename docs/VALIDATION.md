@@ -1,4 +1,14 @@
-# ForgeSlice 0.4.0 verification
+# ForgeSlice 0.5.0 verification
+
+The local Linux run passed 130 checks with Chromium and OrcaSlicer 2.5.4, two sample checks and all 13 phone tests in WebKit.
+
+- The phone test uses a local HTTP fixture implementing Manyfold's model and file responses. It checks a refused anonymous request, connects with a token, saves the address, reloads the page, searches and imports the XYZ cube. The real slicer produced 100 layers. The test also disconnects the catalog. Separate checks cover OAuth read scope, switching hosts without forwarding credentials, restoring Docker defaults and keeping credentials out of the API responses.
+- Live listing checks returned 18 Printables features and 18 ForgeSlice selections from GitHub. Phone tests cover small screens, site filters, the file picker, catalog outages, the Nexprint shortcut and the feature switch. Automated checks use fixtures for provider responses, including Thingiverse.
+- The Unraid tests cover default studio startup, web-only mode, the previous `--studio` flag and recovery. The [Docker workflow](../.github/workflows/verify.yml) checks the default service list and a real desktop connection.
+- Target-specific checks still include an actual Manyfold deployment, a signed-in Thingiverse account, an Unraid host, physical iPhone and printer, and third-party desktop plug-ins.
+
+
+## ForgeSlice 0.4.0 verification
 
 The local Linux suite passed 120 checks and two additional sample checks with Chromium and OrcaSlicer 2.5.4. All nine phone tests passed in WebKit 26.5. An earlier timeout on the simulated Nexprint frame led to isolating catalog fixtures from the service worker and keeping the search button in place while results arrive. The browser suite checks that retries only contact failed sites and that saved results stay accessible. A separate WebKit test exercised a simulated desktop at 320, 390 and 844 pixels.
 

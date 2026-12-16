@@ -17,6 +17,7 @@ with sync_playwright() as pw:
     page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script("localStorage.setItem('forge.featured', 'false')")
     page.goto("http://127.0.0.1:8486")
     page.fill("[name=password]", compose("exec", "-T", "forgeslice", "cat", "/data/access-key"))
     page.click("#login button")

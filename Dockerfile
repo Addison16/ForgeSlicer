@@ -24,7 +24,7 @@ CMD ["python", "-m", "tools.simulator", "--host", "0.0.0.0", "--port", "17125"]
 
 FROM python-base AS production
 ENV FORGESLICE_DATA=/data ORCA_BIN=/opt/orca/AppRun
-# Run the optional desktop in a separate container. Only the web service serves noVNC.
+# Run the desktop in a separate container. Only the web service serves noVNC.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       tigervnc-standalone-server openbox dbus-x11 xdotool libgl1-mesa-dri libglx-mesa0 x11-xkb-utils \
       xkb-data fonts-liberation libnotify4 xdg-utils \

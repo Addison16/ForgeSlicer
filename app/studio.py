@@ -35,7 +35,7 @@ def ready():
 
 def require_ready():
     if not ready():
-        raise ValueError("Start the optional Orca desktop on your server first.")
+        raise ValueError("Orca desktop is not ready. Check its status in Settings.")
 
 
 def check_origin(ws):

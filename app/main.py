@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import (
+    connections,
     extensions,
     mesh,
     monitor,
@@ -255,7 +256,11 @@ async def guard(request: Request, call_next):
     try:
         if job_write and updates.locked():
             return fail(409, "An image change is in progress. Reconnect shortly.")
-        response = await call_next(request)
+        if path in ("/api/state", "/api/search", "/api/import", "/api/detail"):
+            with connections.use():
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
     finally:
         if job_write:
             transfers.discard(id(request))
@@ -340,6 +345,7 @@ def state():
         "profiles": orca.list_profiles(PROFILES),
         "samples": samples,
         "providers": sources.providers(),
+        "connections": {key: connections.public(key) for key in ("manyfold", "thingiverse")},
         "nexprint_inbox": nexprint.configured(),
         "presets": records("presets"),
         "printers": [public_printer(p) for p in records("printers")],
@@ -361,7 +367,7 @@ def system_info():
     jobs = records("jobs")
     runtime = plugins.interpreter()
     return {
-        "version": "0.4.0",
+        "version": "0.5.0",
         "orca": info["installed"],
         "desktop": info["studio"],
         "connected": bool(studio.sessions),
@@ -506,6 +512,69 @@ async def desktop_import(key: str):
                 "category": "Orca desktop",
             },
         )
+
+
+@app.post("/api/connections/{provider}/{action}")
+async def configure_catalog(
+    provider: Literal["manyfold", "thingiverse"],
+    action: Literal["test", "save", "reset"],
+    request: Request,
+):
+    # Avoid validation responses that repeat submitted secrets.
+    try:
+        payload = await request.json()
+    except (ValueError, RecursionError):
+        raise ValueError("Check the connection fields.") from None
+    async with locks["featured:" + provider]:
+        if action == "reset":
+            remove("connections", provider)
+        else:
+            values = connections.candidate(provider, payload)
+            if action == "test":
+                with connections.use(provider, values):
+                    await sources.test_connection(provider)
+                return {"ok": True}
+            put("connections", {"id": provider, "values": values})
+        remove("featured", provider)
+        with connections.use():
+            return {"providers": sources.providers(), "connection": connections.public(provider)}
+
+
+@app.get("/api/featured/{provider}")
+async def featured(provider: Literal["printables", "thingiverse", "github"], refresh: bool = False):
+    # Each site has its own lock, freshness and retry timer, including across restarts.
+    # Never return a previous account's feed after an integration is disabled.
+    async with locks["featured:" + provider]:
+        # Read credentials after any pending account change has invalidated the cache.
+        with connections.use():
+            if not any(p["id"] == provider and p["enabled"] for p in sources.providers()):
+                raise ValueError("Connect this catalog in Settings first.")
+            return await featured_listing(provider, refresh)
+
+
+async def featured_listing(provider, refresh):
+    cached = get("featured", provider) or {}
+    now = time.time()
+    age = now - cached.get("fetched", 0)
+    attempted = now - cached.get("attempted", 0)
+    if not 0 <= attempted < (60 if refresh else 300 if cached.get("failed") else 3600):
+        try:
+            items = await sources.featured(provider)
+        except sources.SourceError:
+            cached = put("featured", dict(cached, id=provider, attempted=now, failed=True))
+        else:
+            cached = put(
+                "featured",
+                dict(id=provider, attempted=now, fetched=now, items=items, failed=False),
+            )
+            age = 0
+    if not cached.get("items") or not 0 <= age < 72 * 3600:
+        return fail(503, "No featured models available right now. Try again in a few minutes.")
+    return {
+        "items": cached["items"],
+        "fetched": cached["fetched"],
+        "stale": bool(cached.get("failed")),
+    }
 
 
 @app.get("/api/search")

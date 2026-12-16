@@ -91,6 +91,129 @@ class Api(unittest.TestCase):
         payload = dict(machine="k1max", name="Test K1 Max", url="http://printer.invalid:7125")
         return self.ok(client.post("/api/printers", json={**payload, **changes}))
 
+    def test_manyfold_change_test_reset_and_redaction(self):
+        route = "/api/connections/manyfold/"
+        self.enterContext(
+            patch.dict(os.environ, {"MANYFOLD_URL": "http://old", "MANYFOLD_TOKEN": "docker-key"})
+        )
+        c = self.connected()
+        anon = self.client()
+        self.assertEqual(anon.post(route + "reset", json={}).status_code, 401)
+
+        def settings():
+            state = self.ok(c.get("/api/state"))
+            for secret in ("hidden-id", "hidden-secret", "temporary", "docker-key"):
+                self.assertNotIn(secret, json.dumps(state))
+            return state["connections"]["manyfold"]
+
+        self.assertEqual(settings()["url"], "http://old")
+        config = dict(
+            auth="oauth", url="manyfold:3214/api/", client_id="hidden-id", client_secret="hidden-secret"
+        )
+        model = {"@id": "/models/axis", "name": "Axis"}
+        calls = []
+
+        async def upstream(client, url, **kwargs):
+            calls.append((url, kwargs))
+            if url.endswith("/oauth/token"):
+                self.assertEqual(
+                    kwargs["data"],
+                    dict(
+                        client_id="hidden-id",
+                        client_secret="hidden-secret",
+                        grant_type="client_credentials",
+                        scope="read",
+                    ),
+                )
+                return {"access_token": "temporary"}
+            return {"member": [model]}
+
+        self.enterContext(patch.object(main.sources, "_json", side_effect=upstream))
+        self.assertEqual(self.ok(c.post(route + "test", json=config)), {"ok": True})
+        self.assertEqual(settings()["url"], "http://old")
+        self.assertEqual(calls[-1][0], "http://manyfold:3214/models")
+        self.assertEqual(calls[-1][1]["headers"]["Authorization"], "Bearer temporary")
+        response = self.ok(c.post(route + "save", json=config))
+        self.assertNotIn("hidden", json.dumps(response))
+        self.assertEqual(
+            settings(), dict(auth="oauth", url="http://manyfold:3214", saved=True, docker=True)
+        )
+        result = self.ok(c.get("/api/search?provider=manyfold&q=Axis"))
+        self.assertEqual(result[0]["url"], "http://manyfold:3214/models/axis")
+        self.assertEqual(calls[-1][1]["headers"]["Authorization"], "Bearer temporary")
+        self.ok(c.post(route + "test", json=dict(auth="keep", url="http://manyfold:3214")))
+        count = len(calls)
+        for change in (
+            dict(auth="keep", url="https://new"),
+            dict(auth="public", url="http://name:hidden@other"),
+            dict(auth="public", url="ftp://host"),
+            dict(auth="token", url="https://other", token="hidden\nbad"),
+            dict(auth="public", url="http://host?token=hidden"),
+        ):
+            response = c.post(route + "test", json=change)
+            self.assertEqual(response.status_code, 400)
+            self.assertNotIn("hidden", response.text)
+        self.assertEqual(count, len(calls))
+        self.ok(c.post(route + "save", json=dict(auth="public", url="https://new/models/")))
+        self.ok(c.get("/api/search?provider=manyfold&q=Axis"))
+        self.assertEqual(calls[-1][0], "https://new/models")
+        self.assertNotIn("Authorization", calls[-1][1]["headers"])
+        self.ok(c.post(route + "reset", json={}))
+        self.assertFalse(settings()["saved"])
+        self.ok(c.get("/api/search?provider=manyfold&q=Axis"))
+        self.assertEqual(calls[-1][0], "http://old/models")
+        self.assertEqual(calls[-1][1]["headers"]["Authorization"], "Bearer docker-key")
+
+    def test_thingiverse_connection(self):
+        c = self.connected()
+        path = "/api/connections/thingiverse/"
+        with (
+            patch.dict(os.environ, {"THINGIVERSE_TOKEN": ""}),
+            patch.object(main.sources, "_json", return_value={"hits": []}) as upstream,
+        ):
+            config = dict(auth="token", token="private-key")
+            self.ok(c.post(path + "test", json=config))
+            self.assertEqual(upstream.call_args.kwargs["headers"]["Authorization"], "Bearer private-key")
+            result = self.ok(c.post(path + "save", json=config))
+            self.assertTrue(result["connection"]["saved"])
+            self.assertNotIn("private-key", json.dumps(result))
+            self.assertNotIn("private-key", c.get("/api/state").text)
+            self.ok(c.post(path + "test", json={"auth": "keep"}))
+            response = self.ok(c.post(path + "reset", json={}))
+            self.assertFalse(response["connection"]["saved"])
+            self.assertEqual(c.post(path + "test", json={"auth": "keep"}).status_code, 400)
+
+    def test_featured_cache_privacy_and_outage(self):
+        c = self.enterContext(self.client())
+        base = "/api/featured/"
+        self.assertEqual(c.get(base + "github").status_code, 401)
+        self.ok(c.post("/api/login", json={"password": self.key}))
+        with patch.object(main.sources, "featured", new_callable=AsyncMock) as feed:
+            feed.return_value = [{"id": "73", "provider": "printables", "title": "Vase"}]
+            first = self.ok(c.get(base + "printables"))
+            self.assertFalse(first["stale"])
+            self.assertEqual(first, self.ok(c.get(base + "printables?refresh=true")))
+            feed.assert_awaited_once_with("printables")
+            feed.side_effect = main.sources.SourceError("private upstream details")
+            row = store.get("featured", "printables")
+            row["attempted"] -= 3700
+            row["fetched"] -= 3700
+            store.put("featured", row)
+            old = self.ok(c.get(base + "printables"))
+            self.assertTrue(old["stale"])
+            self.assertEqual(old["items"], first["items"])
+            self.assertNotIn("private upstream", str(old))
+            self.assertEqual(c.get(base + "github").status_code, 503)
+            self.assertEqual(c.get(base + "github").status_code, 503)
+            self.assertEqual(feed.await_count, 3)
+            store.put("featured", {**row, "fetched": time.time() - 73 * 3600})
+            self.assertEqual(c.get(base + "printables").status_code, 503)
+            self.assertEqual(c.get(base + "nexprint").status_code, 422)
+            with patch.dict(os.environ, {"THINGIVERSE_TOKEN": ""}):
+                store.put("featured", {**row, "id": "thingiverse"})
+                self.assertEqual(c.get(base + "thingiverse").status_code, 400)
+            self.assertEqual(feed.await_count, 4)
+
     def test_desktop_policy_and_exchange(self):
         from starlette.websockets import WebSocketDisconnect
 

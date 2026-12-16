@@ -1844,3 +1844,151 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 #probe-results {overflow-wrap:anywhere}
 .version-card progress {margin:12px 0}
 #price-fields label {overflow-wrap:anywhere}
+
+/* The photo rail and full gallery share cards, with a larger touch target on Discover. */
+#featured {
+  margin-bottom: 22px;
+}
+#featured .headline {
+  margin-block: 0 12px;
+  gap: 8px;
+}
+#featured .headline .link {
+  min-height: 42px;
+}
+#featured .feature-top {
+  gap: 12px;
+  margin: 5px 0 0;
+}
+.feature-top h1 {
+  font-size: clamp(19px, 5.9vw, 30px);
+  letter-spacing: -0.045em;
+}
+.feature-scroll {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scroll-snap-type: x mandatory;
+  margin-inline: calc(-1 * var(--gap));
+  padding: 4px var(--gap);
+  scroll-padding-inline: var(--gap);
+  scrollbar-width: none;
+}
+.feature-scroll::-webkit-scrollbar {
+  display: none;
+}
+.feature-card, .feature-placeholder {
+  min-width: 0;
+  aspect-ratio: 1.12;
+  padding: 0;
+  display: block;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 20px;
+  border: 1px solid #ffffff16;
+  background: linear-gradient(140deg, #30343e, #202226);
+  text-align: left;
+}
+.feature-scroll > * {
+  flex: 0 0 clamp(226px, 73vw, 320px);
+  scroll-snap-align: start;
+}
+.feature-card .thumbnail {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  height: 100%;
+  border-radius: 0;
+}
+.feature-card .thumbnail:after {
+  background: linear-gradient(to top,#080a0efc 0%,#080a0ec9 20%,#090b1150 47%,#0000 68%);
+}
+.feature-origin {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  border-radius: 18px;
+  padding: 6px 10px;
+  background: #101216db;
+  border: 1px solid #ffffff29;
+  font-size: 11px;
+  font-weight: 760;
+  line-height: 1.2;
+  max-width: calc(100% - 24px);
+  overflow-wrap: anywhere;
+}
+.feature-title {
+  position: absolute;
+  bottom: 36px;
+  inset-inline: 15px;
+  color: white;
+  font-size: 19px;
+  letter-spacing: -0.025em;
+  text-shadow: 0 1px 6px #050709b0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.feature-creator {
+  font-size: 12px;
+  color: #e1e3e9;
+  position: absolute;
+  inset-inline: 15px;
+  bottom: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.feature-status {
+  font-size: 12px;
+  color: var(--sub);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  line-height: 1.55;
+}
+.feature-status:not(:empty) {
+  margin: 9px 0;
+}
+.feature-status .link {
+  flex: none;
+  gap: 6px;
+}
+#featured > .wide + .feature-status {
+  margin: 18px 0;
+}
+.small-card {
+  width: 100%;
+  aspect-ratio: 0.86;
+}
+@media (min-width: 750px) {
+  .feature-scroll > * { flex-basis: 288px; }
+  .small-card { aspect-ratio: 1; }
+}
+@media (max-width: 749px) {
+  .step-feed { display:none; }
+}
+@media (max-width: 520px) {
+  .small-card { border-radius: 16px; aspect-ratio: 0.79; }
+  .small-card .feature-title { bottom: 31px; inset-inline: 10px; font-size: 15px; }
+  .small-card .feature-creator { bottom: 10px; inset-inline: 10px; font-size: 11px; }
+  .small-card .feature-origin {
+    font-size: 10px;
+    top: 8px;
+    left: 8px;
+    border-radius: 11px;
+    padding: 5px 7px;
+    max-width: calc(100% - 16px);
+  }
+}
+
+#catalog-credentials:not(:empty) {margin-top: 16px;}
+#catalog-result:not(:empty) {margin: 14px 0; color: var(--green); font-weight: 650; font-size: 14px;}
+#catalog-form small {line-height: 1.5;}
+#catalog-form .row button {min-height: 52px;}

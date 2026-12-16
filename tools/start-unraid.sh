@@ -15,7 +15,7 @@ else
   echo 'Keeping your existing .env and storage settings.'
 fi
 docker compose --profile simulator config --quiet
-docker compose --profile simulator up -d --build --wait
+docker compose --profile simulator up -d --build --wait --wait-timeout 240
 docker compose ps
 docker compose logs --tail=20 forgeslice
 printf '\nOpen the address shown above on your trusted network. Keep the first sign-in key private.\n'

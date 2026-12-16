@@ -6,7 +6,7 @@ root=$(pwd -P)
 compose=(docker compose --profile studio)
 usage() {
   printf '%s\n' \
-    'bash tools/unraid.sh install [--bind 192.168.1.50] [--studio] [--timer]' \
+    'bash tools/unraid.sh install [--bind 192.168.1.50] [--web-only] [--timer]' \
     'bash tools/unraid.sh restore-empty /absolute/path/to/verified/snapshot' \
     'bash tools/unraid.sh timer-on | timer-off | status' \
     'bash tools/unraid.sh backup /absolute/private/backup/directory'
@@ -72,10 +72,11 @@ private_ip() {
   for part in ${v//./ }; do (( 10#$part <= 255 )) || return 1; done
 }
 install_app() {
-  local addr=127.0.0.1 gui=no poll=no
+  local addr=127.0.0.1 gui=yes poll=no
   while (( $# )); do
     case $1 in
-      --studio) gui=yes ;;
+      --studio) gui=yes ;; # compatible with earlier installs
+      --web-only) gui=no ;;
       --timer) poll=yes ;;
       --bind) shift; addr=${1:-}; private_ip "$addr" || die "Provide a private IPv4 address after --bind." ;;
       *) usage; exit 2 ;;
@@ -91,8 +92,11 @@ install_app() {
   fi
   "${compose[@]}" config --quiet
   local services=(forgeslice) prior_services=(forgeslice)
-  if [[ -n $("${compose[@]}" ps -q studio) ]]; then prior_services+=(studio); fi
-  if [[ $gui == yes || -n $("${compose[@]}" ps -q studio) ]]; then services+=(studio); fi
+  if [[ -n $("${compose[@]}" ps -q studio) ]]; then
+    [[ $gui == yes ]] || die 'Save work and stop studio before installing in web-only mode.'
+    prior_services+=(studio)
+  fi
+  if [[ $gui == yes ]]; then services+=(studio); fi
   local previous=""
   if [[ -n $("${compose[@]}" ps -q forgeslice) ]]; then
     previous=$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q forgeslice)")

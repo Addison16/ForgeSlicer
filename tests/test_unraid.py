@@ -13,7 +13,7 @@ set -eu
 echo "$*" >> calls
 case "$*" in
   "compose version"|"compose --profile studio config --quiet") ;;
-  "compose --profile studio ps -q studio"|"compose --profile studio ps --all -q studio") echo desk ;;
+  "compose --profile studio ps -q studio"|"compose --profile studio ps --all -q studio") if [[ $MODE != web ]]; then echo desk; fi ;;
   "compose --profile studio ps -q forgeslice") echo web ;;
   "inspect --format {{.Image}} web") echo old ;;
   "inspect --format "*".Mounts"*) echo "$PWD/volume" ;;
@@ -96,6 +96,13 @@ class Unraid(unittest.TestCase):
         self.cron.write_text("custom schedule")
         self.invoke("timer-off", ok=False)
         self.assertEqual(self.cron.read_text(), "custom schedule")
+
+    def test_desktop_default_and_web_only(self):
+        self.invoke("install", mode="web")
+        self.assertIn("--wait-timeout 240 forgeslice studio", self.calls())
+        self.invoke("install", "--web-only", ok=False)
+        self.invoke("install", "--web-only", mode="web")
+        self.assertIn("--wait-timeout 240 forgeslice\n", self.calls())
 
     def test_install_and_recovery(self):
         self.invoke("install", "--bind", "0.0.0.0", ok=False)

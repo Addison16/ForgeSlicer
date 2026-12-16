@@ -6,22 +6,34 @@ In **All sites**, saved matches show up first. Tap **View all** to open your fil
 
 Open a result to see the original page, reported license and file options. Pick an STL or 3MF. If a source needs a login or verification, tap **Original**, save the file to your phone, then choose **Import from Files**. For other sites such as MakerWorld, save a permitted file in Safari and use the same import button. Check the creator's terms on the original site, especially before selling prints. A missing license does not imply permission.
 
+## Featured models
+
+Swipe through **Discover → Featured models**. Choose **View all** to filter by source, refresh the list or open **Trending on Nexprint** in the catalog browser. Printables and connected Thingiverse accounts provide their own featured listings. The GitHub cards are ForgeSlice selections from the indexed repositories, rotated daily. Choose a card to review the source and files. The app only imports a model when you select a file.
+
+The server caches listing metadata by source for one hour. Refresh can check a site once a minute. If a provider fails, the other feeds still work. Previously saved listings can appear for up to 72 hours with a timestamp. To skip automatic catalog requests on this device, turn off **Settings → Search sources → Featured models**.
+
 | Source | Search and imports | Setup |
 | --- | --- | --- |
 | [Printables](https://www.printables.com/) | Public model search, thumbnails, free model details and files. A direct download depends on whether Printables grants its normal temporary file link. The site's GraphQL interface is unofficial and can change. | No key. Site verification may require downloading in a browser. |
 | [Nexprint](https://www.nexprint.com/en/models) | User-operated browser. Use the Nexprint tab or paste a model link. Sign in on the official site and import your selected download. | [Phone and inbox setup](nexprint.md). No ELEGOO credentials on the server. |
 | [Wikimedia Commons](https://commons.wikimedia.org/) | Searches 3D files and selects STL results. Opens individual `File:…stl` and `?curid=…` links. Attribution and license are fetched when opening a model. | No key. Full-text search may report a busy server. Use the file link or retry later. |
 | GitHub | A curated inventory of [K1 hardware mods](https://github.com/D3vil-Design/K1-Hardware-Mods), [NASA 3D resources](https://github.com/nasa/NASA-3D-Resources) and [Voron 2](https://github.com/VoronDesign/Voron-2). Try `K1 Max`, `Apollo 11` or `Wago`. | No key. Inventories are cached for one hour. An unavailable repository can be absent from results. |
-| [Thingiverse](https://www.thingiverse.com/developers) | Native search, model pages, files and authorized downloads. | Set `THINGIVERSE_TOKEN` to an app token from the developer portal. Access and rate limits depend on your account. |
-| [Manyfold](https://manyfold.app/) | Search your library by name, open a model and pick a printable file. The listing endpoint does not include thumbnails. | Set `MANYFOLD_URL` to the service base, e.g. `http://manyfold:3214` on a shared Docker network. Leave off `/api`. |
+| [Thingiverse](https://www.thingiverse.com/developers) | Native search, model pages, files and authorized downloads. | Choose **Connect Thingiverse** and enter an app token from the developer portal or set `THINGIVERSE_TOKEN` in Docker. Access and rate limits depend on your account. |
+| [Manyfold](https://manyfold.app/) | Search your library by name, open a model and pick a printable file. The listing endpoint does not include thumbnails. | Choose **Connect Manyfold** or set `MANYFOLD_URL` in Docker. |
 
 ## Connecting your own library
 
-For public Manyfold models, try the base URL alone. For private files, open `/oauth/applications` on the Manyfold instance and create an application with read scope. Set `MANYFOLD_CLIENT_ID` and `MANYFOLD_CLIENT_SECRET` on ForgeSlice. An existing `MANYFOLD_TOKEN` takes precedence if set. Use a dedicated read-only account. Check the instance's `/api` documentation for the v0 JSON-LD models, file metadata and raw download endpoints.
+1. Open **Settings → Search sources → Connect Manyfold** or tap **Manyfold** in Discover before it is configured.
+2. Enter the server address including the port. Use the Unraid LAN address and Manyfold's published port or a private HTTPS hostname. For example, `http://manyfold:3214` works if the web container shares a Docker network with a service named `manyfold` listening on that port. Leave off `/api` and `/models`. Inside Docker, `localhost` points to the ForgeSlice container.
+3. Select **Public library** for anonymous access. For private files, select **Access token** or **OAuth client ID and secret**. You can create a read-only client under `/oauth/applications` on Manyfold. Use a dedicated account with read access. Protect both connections with HTTPS when using credentials.
+4. Tap **Test connection** to request a model listing without saving. Tap **Save** to use these settings immediately. Go to **Discover → Manyfold**, search for a model, select it and choose an STL or 3MF.
+5. Use **Edit Manyfold** to update the address. If you change servers, choose public access or supply new credentials. **Disconnect** keeps previously imported files. If Docker supplied a default, **Restore Docker settings** brings it back.
 
-The server must return raw file links under the configured base and model path. If it advertises a different public origin, use that exact trusted origin for `MANYFOLD_URL`. This keeps credentials from following arbitrary links. The same base is used for opening the original on your phone. Use a private HTTPS address reachable by both devices for that feature.
+Saved app settings replace all Docker defaults for that catalog. The token or client secret is stored in the server's SQLite database without additional encryption. It is never returned to the phone. Treat the data directory and backups as private. All signed-in users of this installation share the connection.
 
-Pass settings to the container using its environment. For Compose, add these variable names under the service's `environment` list with values supplied via your shell or private environment file, or use `env_file`. Recreate the container after changes. Keep tokens and secret files out of Git. The account is shared by anyone signed into this ForgeSlice installation.
+For deployment defaults use `.env` with `MANYFOLD_URL` and, if required, `MANYFOLD_TOKEN` or both `MANYFOLD_CLIENT_ID` and `MANYFOLD_CLIENT_SECRET`. The token takes precedence over the client pair. Recreate the web container after editing the environment. Keep secrets out of Git.
+
+If listing works but downloads fail, check your instance's `/api` documentation for v0 JSON-LD models, file metadata and raw downloads. Manyfold must return raw links under the configured origin and model path. Use that exact trusted origin in the address field so the app keeps credentials on the right host. To open **Original** on your phone, use an address that both the phone and ForgeSlice can reach.
 
 An optional `FORGESLICE_CATALOG_PROXY` supplied to the container accepts a trusted HTTP or HTTPS proxy URL for public catalogs. Leave it unset for direct access. Manyfold always connects directly. Generic proxy environment variables are ignored by the catalog adapters. If a private CA is required, mount your trusted CA bundle read-only and point `SSL_CERT_FILE` to that path inside the container. TLS verification stays on.
 

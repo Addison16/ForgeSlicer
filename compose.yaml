@@ -38,7 +38,6 @@ services:
       MANYFOLD_CLIENT_SECRET: "${MANYFOLD_CLIENT_SECRET:-}"
 
   studio:
-    profiles: ["studio"]
     # Always run the image built for the web service, never pull another version.
     image: forgeslice:local
     pull_policy: never

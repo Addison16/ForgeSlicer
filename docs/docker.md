@@ -19,7 +19,7 @@ FORGESLICE_BIND=192.168.1.50
 FORGESLICE_PORT=8486
 ```
 
-Start both the app and a simulated printer for the first check.
+Start the web app, Orca desktop and a simulated printer for the first check.
 
 ```bash
 docker compose --profile simulator config --quiet
@@ -37,7 +37,7 @@ docker compose logs --tail=40 forgeslice
 docker compose --profile simulator stop simulator
 ```
 
-For later starts of the regular app alone, use `docker compose up -d --build`. Follow [printer setup](printers.md) before connecting a real machine.
+For later starts of the web app and desktop, use `docker compose up -d --build`. For just the web app, save any desktop work, stop `studio` and run `docker compose up -d --build --wait forgeslice`. Follow [printer setup](printers.md) before connecting a real machine.
 
 ## Unraid storage and startup
 
@@ -52,7 +52,7 @@ install -d -m 0700 -o 10001 -g 10001 /mnt/user/appdata/forgeslice
 
 For the appdata option, set `FORGESLICE_VOLUME=/mnt/user/appdata/forgeslice` in `.env`. Switching storage later presents a fresh library unless you migrate your existing data with the service stopped. The image runs as **10001:10001**. The web service writes to `/data`, its temporary filesystem and the dedicated desktop exchange volume.
 
-If Compose is unavailable, use Docker directly from the Unraid terminal. Create the data directory above, set `SERVER_IP` to your server's LAN address, then build and start the app. This example uses the automatic first sign-in key. An optional private environment file can supply the search keys.
+If Compose is unavailable, the single-container Docker command below runs the web app and mobile slicer only. Use Compose for the desktop and plug-ins. Create the data directory above, set `SERVER_IP` to your server's LAN address, then build and start the app. This example uses the automatic first sign-in key. An optional private environment file can supply the search keys.
 
 ```bash
 SERVER_IP=192.168.1.50
@@ -78,7 +78,7 @@ Choose either the direct container or Compose for a given data directory. Keep o
 | `FORWARDED_ALLOW_IPS` | Specific trusted reverse proxy addresses for Uvicorn. Defaults to loopback. |
 | `NEXPRINT_INBOX` | Optional host folder with [the read-only Nexprint Compose override](nexprint.md#optional-unraid-inbox). |
 | `THINGIVERSE_TOKEN` | Optional Thingiverse application token. |
-| `MANYFOLD_URL` | Optional base URL of your local Manyfold server reachable from inside Docker. |
+| `MANYFOLD_URL` | Optional default for [Connect Manyfold](sources.md#connecting-your-own-library). Use a base URL reachable from the web container. |
 | `MANYFOLD_TOKEN` | Read token for Manyfold. Alternatively set `MANYFOLD_CLIENT_ID` and `MANYFOLD_CLIENT_SECRET`. |
 | `FORGESLICE_DATA` and `ORCA_BIN` | Fixed paths inside the Compose container, `/data` and `/opt/orca/AppRun`. |
 
@@ -102,7 +102,7 @@ In Safari open the private HTTPS address, sign in, then choose **Share → Add t
 
 ## Recovery and updates
 
-See [OrcaSlicer updates and plug-ins](updates.md) for the optional desktop, automatic stable checks, Docker rebuilds and rollback. Enable WebSocket support on your private reverse proxy for desktop access.
+See [OrcaSlicer updates and plug-ins](updates.md) for the bundled desktop, automatic stable checks, Docker rebuilds and rollback. Enable WebSocket support on your private reverse proxy for desktop access.
 
 - If you used a generated key, retrieve it privately with `docker compose exec forgeslice cat /data/access-key`. To change it, set a new `FORGESLICE_PASSWORD` and run `docker compose up -d --force-recreate forgeslice`. A previously generated key remains on disk and would become active again if the override is removed.
 - For a consistent backup, wait for the slice queue to finish, stop ForgeSlice and copy the complete data directory plus the private `.env`. With Compose, `docker compose stop forgeslice`, then `docker compose cp forgeslice:/data/. /path/to/empty/private-backup/` and `docker compose start forgeslice` can copy a named volume. Preserve file ownership and restore with the service stopped. Avoid `down -v`, which removes named volumes.

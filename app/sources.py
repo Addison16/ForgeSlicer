@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import html
 import json
-import os
 import re
 import ssl
 import tempfile
@@ -15,10 +14,12 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import httpx
 
+from .connections import env as _env
+
 PAGE = 18
 MAX_FILE = 80 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
-UA = "ForgeSlice/0.4.0 (self-hosted 3D printing)"
+UA = "ForgeSlice/0.5.0 (self-hosted 3D printing)"
 PRINTABLES = "https://api.printables.com/graphql/"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
 THING = "https://api.thingiverse.com"
@@ -41,14 +42,11 @@ class SourceError(ValueError):
     """A message suitable for the mobile interface. Never include URLs, bodies or credentials."""
 
 
-def _env(key):
-    return os.getenv(key, "").strip()
-
-
 def providers():
     return [
         {
             "id": "printables",
+            "featured": "Featured",
             "name": "Printables",
             "enabled": True,
             "hint": "Free models. Some downloads require verification on Printables.",
@@ -68,21 +66,23 @@ def providers():
         },
         {
             "id": "github",
+            "featured": "ForgeSlice picks",
             "name": "GitHub",
             "enabled": True,
             "hint": "K1 mods, NASA 3D prints and Voron parts.",
         },
         {
             "id": "thingiverse",
+            "featured": "Featured",
             "name": "Thingiverse",
             "enabled": bool(_env("THINGIVERSE_TOKEN")),
-            "hint": "Set THINGIVERSE_TOKEN to your Thingiverse app token.",
+            "hint": "Search and browse featured designs with your Thingiverse app token.",
         },
         {
             "id": "manyfold",
             "name": "Manyfold",
             "enabled": bool(_env("MANYFOLD_URL")),
-            "hint": "Set MANYFOLD_URL for your own model library.",
+            "hint": "Search your own model library by name.",
         },
     ]
 
@@ -112,7 +112,7 @@ def _manyfold():
             return str(parsed).rstrip("/")
     except httpx.InvalidURL:
         pass
-    raise SourceError("Check MANYFOLD_URL. Use a server URL without credentials.")
+    raise SourceError("Check the Manyfold server address in Settings. Leave credentials out of the URL.")
 
 
 def _github_id(repo, path):
@@ -449,7 +449,7 @@ def _mf_download(base, url):
         or ".." in raw.split("/")
         or "%" in raw
     ):
-        raise SourceError("Manyfold must serve files on its configured origin. Check MANYFOLD_URL.")
+        raise SourceError("Manyfold must serve files from the server address in Settings.")
     return str(dest)
 
 
@@ -506,6 +506,132 @@ async def _github_catalog(client):
     if not catalog:
         raise SourceError("GitHub parts are temporarily unavailable. Check GitHub's public API limits.")
     return catalog
+
+
+# Editorial selections only. Never substitute keyword matches for a site's picks.
+_FEATURED = """query Featured($limit: Int) {
+    searchPrints2(query: "", featured: true, ordering: latest, limit: $limit, offset: 0) {
+        items {FIELDS}
+    }
+}""".replace("FIELDS", _FIELDS)
+
+# ForgeSlice picks from the existing read-only indexes. Keep titles tied to the repo,
+# with the current commit and file hash still resolved by the normal detail endpoint.
+_GITHUB_PICKS = {
+    "D3vil Design": ("K1 D3vil Burner Toolhead Cover V3 (D3D)", "FatBoy XY joint L"),
+    "Voron Design": ("bottom panel template",),
+    "NASA": (
+        "Apollo 11 - Landing Site",
+        "Mars 2020 5 inch wheel",
+        "Hubble 25th medallion",
+        "Asteroid 101955 Bennu",
+        "Curiosity Landing Site",
+        "Moon - Copernicus Crater",
+        "Mars 2020 sample tube",
+        "Gale Crater",
+        "Hurricane Katrina",
+        "Landsat 9",
+        "Moon - Tycho",
+        "Asteroid 433 Eros",
+        "Chandra top",
+        "Apollo 17 - Landing Site",
+        "Mars - Spirit Landing Site",
+    ),
+}
+
+
+def _github_picks(catalog):
+    available = {
+        (card["creator"], card["title"]): card for card, _, _ in catalog.values() if card.get("image")
+    }
+    groups = []
+    for creator, titles in _GITHUB_PICKS.items():
+        cards = [available[creator, title] for title in titles if (creator, title) in available]
+        if cards:
+            first = int(time.time() // 86400) % len(cards)
+            groups.append(cards[first:] + cards[:first])
+    picks = []
+    while any(groups):
+        for group in groups:
+            if group:
+                picks.append(group.pop(0))
+    return picks
+
+
+async def featured(provider: str) -> list[dict]:
+    """Only listing metadata. File lookups and transfers always require a separate request."""
+    if provider not in ("printables", "thingiverse", "github"):
+        raise SourceError("This site has no featured feed.")
+    async with _session(provider, 15) as client:
+        if provider == "github":
+            cards = _github_picks(await _github_catalog(client))
+        else:
+            if provider == "printables":
+                data = await _printables(client, _FEATURED, limit=PAGE)
+                rows = data["searchPrints2"]["items"]
+            else:
+                data = await _json(
+                    client,
+                    THING + "/featured/",
+                    headers=_thing_headers(),
+                    params={"return": "complete", "page": 1, "per_page": PAGE},
+                )
+                rows = data if isinstance(data, list) else data["hits"]
+            cards = []
+            for row in rows[:PAGE]:
+                if not isinstance(row, dict):
+                    continue
+                if provider == "thingiverse":
+                    row = row.get("thing") or row.get("item") or row
+                if (
+                    not isinstance(row, dict)
+                    or not NUMBER.fullmatch(str(row.get("id", "")))
+                    or not isinstance(row.get("name"), str)
+                    or not row["name"].strip()
+                    or any(row.get(f) for f in ("premium", "is_premium", "is_nsfw", "is_private"))
+                ):
+                    continue
+                try:
+                    cards.append(_print_card(row) if provider == "printables" else _thing_card(row))
+                except (TypeError, AttributeError, ValueError):
+                    continue
+        fields = ("provider", "id", "title", "url", "creator", "license", "image")
+        seen = set()
+        result = []
+        for card in cards:
+            if card["id"] in seen or len(card["image"]) > 2048:
+                continue
+            seen.add(card["id"])
+            result.append({field: card[field] for field in fields})
+        if not result:
+            raise SourceError("No featured models available from this catalog right now.")
+        return result[:PAGE]
+
+
+async def test_connection(provider):
+    async with _session(provider, 15) as client:
+        if provider == "manyfold":
+            data = await _json(
+                client,
+                _manyfold() + "/models",
+                headers=await _mf_headers(client),
+                params={"page": 1, "per_page": 1},
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("member"), list):
+                raise SourceError(
+                    "Manyfold did not return a model list. Check the server address and read access."
+                )
+        else:
+            data = await _json(
+                client,
+                THING + "/search/cube/",
+                headers=_thing_headers(),
+                params={"type": "things", "page": 1, "per_page": 1},
+            )
+            if not isinstance(data, list) and not (
+                isinstance(data, dict) and isinstance(data.get("hits"), list)
+            ):
+                raise SourceError("Check the Thingiverse app token.")
 
 
 async def search(provider: str, q: str, page: int = 1) -> list[dict]:
