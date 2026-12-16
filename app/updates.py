@@ -53,6 +53,8 @@ def release(data):
         or data.get("draft") is not False
     ):
         raise ValueError("No stable release metadata.")
+    if not isinstance(data.get("assets"), list):
+        raise ValueError("Missing release assets.")
     tag = data.get("tag_name")
     if not isinstance(tag, str) or not re.fullmatch("v" + VERSION, tag):
         raise ValueError("New release format. Review it before updating.")
@@ -61,17 +63,18 @@ def release(data):
     url = f"https://github.com/OrcaSlicer/OrcaSlicer/releases/download/{tag}/{name}"
     assets = [
         a
-        for a in (data.get("assets") or [])
+        for a in data["assets"]
         if isinstance(a, dict)
         and a.get("name") == name
         and a.get("browser_download_url") == url
         and a.get("state") == "uploaded"
     ]
-    if len(assets) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", assets[0].get("digest") or ""):
+    digest = assets[0].get("digest") if len(assets) == 1 else None
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError(
             "No matching x86-64 Linux package with a verified digest. Keeping the current build."
         )
-    return version, assets[0]["digest"][7:]
+    return version, digest[7:]
 
 
 def fetch():
@@ -201,8 +204,8 @@ def plan(previous, desktop):
     state = status()
     if locked():
         return
-    if get("request").get("action"):
-        target = get("request")
+    target = get("request")
+    if target.get("action"):
         if number(target["version"]):
             print(target["action"], target["version"])
     elif state["auto"] and not desktop and not state["studio"]:
@@ -242,6 +245,8 @@ def cli(args):
         if not asyncio.run(idle()):
             mark("waiting")
             return 3
+    elif op == "pause-auto":
+        save("preferences", daily=get("preferences").get("daily", False), auto=False)
     elif op == "reserve":
         save("lease", until=time.time() + LEASE)
         if not asyncio.run(idle()):

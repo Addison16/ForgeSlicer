@@ -18,7 +18,16 @@ sessions = set()
 
 
 def ready():
-    return (WIRE / "ready").is_file() and (WIRE / "orca.sock").is_socket()
+    # Abrupt container stops may leave a socket inode in the shared volume.
+    try:
+        sock = WIRE / "orca.sock"
+        return (
+            not sock.is_symlink()
+            and sock.is_socket()
+            and time.time() - (WIRE / "ready").stat(follow_symlinks=False).st_mtime < 45
+        )
+    except OSError:
+        return False
 
 
 def require_ready():

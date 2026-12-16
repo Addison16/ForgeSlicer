@@ -1,4 +1,13 @@
-# ForgeSlice 0.2.0 verification
+# ForgeSlice 0.3.0 verification
+
+The local 0.3.0 suite passed 108 tests and two sample checks on Linux with Chromium and OrcaSlicer 2.5.4.
+
+- The phone workflow installed a mobile add-on, confirmed its changes and sliced the sample using the edited settings. The API checks cover authenticated desktop access, exchange file handling, add-on validation, version comparisons, and busy or offline printers.
+- Host script tests use a Docker command fixture to exercise a newer version, a changed release, a failed build, a cancelled request, an unhealthy candidate and rollback. No live future release was available for these scenarios.
+- The [Docker workflow](../.github/workflows/verify.yml) builds the actual containers, connects a phone-sized browser to the Orca desktop, checks for rendered pixels and exercises image replacement with a disposable local tag of the same build. It does not access a customer's account or printer.
+- Still hardware or account dependent are real iPhone gestures, OrcaCloud authentication and subscriptions, individual desktop plug-ins, a live Unraid timer and physical K1 output. Follow the [setup guide](updates.md) and test on the simulator first.
+
+## ForgeSlice 0.2.0 verification
 
 The Nexprint update passed 98 automated tests and two additional sample checks with OrcaSlicer 2.5.4 and Chromium. Four mobile tests also passed in a separate WebKit run.
 

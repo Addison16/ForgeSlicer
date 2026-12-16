@@ -8,7 +8,8 @@ data
 **/__pycache__
 **/*.pyc
 node_modules
-tests
+tests/*
+!tests/test_orca.py
 tools/*
 !tools/simulator.py
 docs

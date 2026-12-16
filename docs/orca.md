@@ -1,6 +1,6 @@
 # Slicing with SimpleAF
 
-ForgeSlice runs [OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.4) on the server. It uses a clean project for each plate and generates single-material Klipper G-code for the K1 family. No desktop session, FUSE mount, webcam pass-through or GPU is needed.
+The default build runs [OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.4) on the server. It uses a clean project for each plate and generates single-material Klipper G-code for the K1 family. No desktop session, FUSE mount, webcam pass-through or GPU is needed.
 
 ## First plate
 
@@ -52,7 +52,7 @@ Estimated time covers Orca's planned motion and may differ from the printer's ac
 
 ## Verify the engine
 
-The image build verifies the official Linux amd64 AppImage SHA-256 before extracting it and runs a non-root 100-layer slice of the supplied XYZ cube. The [installer](../docker/install-orca.sh) pins the download and digest. The [upstream release source](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.4) and [CLI reference](https://github.com/OrcaSlicer/OrcaSlicer/wiki/cli_mode) describe the separate OrcaSlicer program.
+The image build verifies the official Linux amd64 AppImage SHA-256 before extracting it and runs a non-root 100-layer slice of the supplied XYZ cube. The [installer](../docker/install-orca.sh) uses a pinned download and digest. See [updates and rollback](updates.md) to select a newer build. The [upstream release source](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.4) and [CLI reference](https://github.com/OrcaSlicer/OrcaSlicer/wiki/cli_mode) describe the separate OrcaSlicer program.
 
 To run the adapter suite from a checkout with an extracted AppImage, use Python 3.12 on Linux.
 

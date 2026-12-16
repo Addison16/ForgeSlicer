@@ -57,6 +57,9 @@ with TemporaryDirectory() as folder:
     stats = orca.slice_model(Path("samples/axis.stl"), code, "k1max", {}, d, print)
     assert stats["layers"] == mesh.index_gcode(code, d / "layers", (300, 300, 300)) == 100
 PY
+# Repeat the K1-family regression checks for every locally rebuilt release.
+COPY --chmod=0444 tests/test_orca.py /opt/forge-checks/test_orca.py
+RUN python -m unittest discover -s /opt/forge-checks -p test_orca.py -v
 COPY --chown=10001:10001 static/ static/
 EXPOSE 8486
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

@@ -1,8 +1,14 @@
 # ForgeSlicer
 
-**ForgeSlice** is a self-hosted mobile web app for the **Creality K1 Max, K1, K1C and K1 SE running SimpleAF**. Open it on your phone, choose a model and inspect the plate. The server runs OrcaSlicer 2.5.4 and sends checked G-code to Moonraker only when you request it.
+**ForgeSlice** is a self-hosted mobile web app for the **Creality K1 Max, K1, K1C and K1 SE running SimpleAF**. Open it on your phone, choose a model and inspect the plate. The server ships with OrcaSlicer 2.5.4 and sends checked G-code to Moonraker only when you request it.
 
-[Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
+[Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
+
+## New in ForgeSlice 0.3.0
+
+- **Settings → OrcaSlicer** shows the installed engine and checks stable releases. An optional [Unraid timer](docs/updates.md#connect-the-host-timer) enables one-tap Docker updates, idle checks and image rollback.
+- **Settings → Mobile add-ons** lets you install and review small tools that change plate settings. Apply one in Prepare.
+- **Settings → Orca desktop** opens an optional Linux desktop from your phone. Manage OrcaCloud and local plug-ins inside Orca and exchange models with the library. Desktop plug-ins stay separate from the mobile slice queue. [Setup and limitations](docs/updates.md#desktop-plug-ins).
 
 ## First run on Unraid
 

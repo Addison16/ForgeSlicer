@@ -59,7 +59,7 @@ services:
       - studio-files:/exchange
     command: ["dbus-run-session", "--", "bash", "/opt/desktop.sh"]
     healthcheck:
-      test: ["CMD-SHELL", "test -S /wire/orca.sock && test -f /wire/ready && DISPLAY=:9 xdotool getdisplaygeometry"]
+      test: ["CMD-SHELL", "test -S /wire/orca.sock && test -f /wire/ready && DISPLAY=:9 xdotool getdisplaygeometry && touch /wire/ready"]
       start_period: 120s
       interval: 10s
       timeout: 5s

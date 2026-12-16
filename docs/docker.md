@@ -50,7 +50,7 @@ Keep the source checkout in a private folder separate from the data directory. A
 install -d -m 0700 -o 10001 -g 10001 /mnt/user/appdata/forgeslice
 ```
 
-For the appdata option, set `FORGESLICE_VOLUME=/mnt/user/appdata/forgeslice` in `.env`. Switching storage later presents a fresh library unless you migrate your existing data with the service stopped. The image runs as **10001:10001**. It requires write access only to `/data` and the temporary filesystem.
+For the appdata option, set `FORGESLICE_VOLUME=/mnt/user/appdata/forgeslice` in `.env`. Switching storage later presents a fresh library unless you migrate your existing data with the service stopped. The image runs as **10001:10001**. The web service writes to `/data`, its temporary filesystem and the dedicated desktop exchange volume.
 
 If Compose is unavailable, use Docker directly from the Unraid terminal. Create the data directory above, set `SERVER_IP` to your server's LAN address, then build and start the app. This example uses the automatic first sign-in key. An optional private environment file can supply the search keys.
 
@@ -101,6 +101,8 @@ proxy_read_timeout 1h;
 In Safari open the private HTTPS address, sign in, then choose **Share → Add to Home Screen**. The app needs a connection to the server. Once queued, a slice continues on the server while your phone sleeps.
 
 ## Recovery and updates
+
+See [OrcaSlicer updates and plug-ins](updates.md) for the optional desktop, automatic stable checks, Docker rebuilds and rollback. Enable WebSocket support on your private reverse proxy for desktop access.
 
 - If you used a generated key, retrieve it privately with `docker compose exec forgeslice cat /data/access-key`. To change it, set a new `FORGESLICE_PASSWORD` and run `docker compose up -d --force-recreate forgeslice`. A previously generated key remains on disk and would become active again if the override is removed.
 - For a consistent backup, wait for the slice queue to finish, stop ForgeSlice and copy the complete data directory plus the private `.env`. With Compose, `docker compose stop forgeslice`, then `docker compose cp forgeslice:/data/. /path/to/empty/private-backup/` and `docker compose start forgeslice` can copy a named volume. Preserve file ownership and restore with the service stopped. Avoid `down -v`, which removes named volumes.

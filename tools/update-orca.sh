@@ -75,6 +75,7 @@ failed() {
 trap failed ERR
 if [[ $action == rollback ]]; then
   if [[ -z $previous || ( -n $wanted && $wanted != "${previous%% *}" ) ]]; then failed; fi
+  control pause-auto
   candidate=$(docker image inspect --format '{{.Id}}' forgeslice:previous)
   next=$previous
 else

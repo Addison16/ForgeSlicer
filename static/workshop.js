@@ -249,6 +249,7 @@ export function workshop(ui) {
     sheet(
       'Exchange models',
       '<p>Files are copied through <b>/exchange</b>. Wait a few seconds after saving, then refresh. Only import models you trust.</p>' +
+        (screen ? btn('desk-path', 'Type /exchange/ in Orca', 'folder-open', 'wide') : '') +
         '<h3>From Orca desktop</h3>' +
         files
           .map((f) => menu('studio-import', 'download', f.name, 'Import geometry into Prepare', f.id))
@@ -400,6 +401,14 @@ export function workshop(ui) {
         const m = await api('studio/import/' + id, {})
         close()
         imported(m)
+      },
+      'desk-path': () => {
+        close()
+        if (!screen) return
+        screen.sendKey(0xffe3, 'ControlLeft', true)
+        screen.sendKey(108, 'KeyL')
+        screen.sendKey(0xffe3, 'ControlLeft', false)
+        setTimeout(() => type('/exchange/'), 180)
       },
       'desk-key': (id) => screen?.sendKey(+id),
       zoom: (_, b) => {

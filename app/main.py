@@ -235,15 +235,16 @@ async def guard(request: Request, call_next):
             if not session or session["expires"] < time.time():
                 return fail(401, "Sign in to your server.")
     transfer = path.startswith("/api/jobs/") and path.endswith("/send") and request.method == "POST"
-    if transfer:
+    job_write = transfer or path == "/api/jobs" and request.method == "POST"
+    if job_write:
         transfers.add(id(request))
         updates.save("transfer", until=time.time() + 1800)
     try:
-        if (transfer or path == "/api/jobs" and request.method == "POST") and updates.locked():
+        if job_write and updates.locked():
             return fail(409, "An image change is in progress. Reconnect shortly.")
         response = await call_next(request)
     finally:
-        if transfer:
+        if job_write:
             transfers.discard(id(request))
             if not transfers:
                 updates.save("transfer", until=0)
