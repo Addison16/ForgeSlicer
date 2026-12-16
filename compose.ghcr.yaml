@@ -1,0 +1,10 @@
+# Add this file LAST to the existing project's Compose file list.
+# The original services keep their mounts, env, networking, ports and security settings.
+services:
+  forgeslice:
+    image: &published ghcr.io/addison16/forgeslicer:${FORGESLICE_TAG:-latest}
+    build: !reset null
+    pull_policy: missing
+  studio:
+    image: *published
+    pull_policy: missing

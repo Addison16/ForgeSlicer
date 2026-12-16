@@ -2,6 +2,8 @@
 
 **ForgeSlice** is a self-hosted mobile web app for the **Creality K1 Max, K1, K1C and K1 SE running SimpleAF**. Open it on your phone, choose a model and inspect the plate. The server ships with OrcaSlicer 2.5.4 and sends checked G-code to Moonraker only when you request it.
 
+**Prebuilt Docker image** · `ghcr.io/addison16/forgeslicer:latest` · [Unraid, Compose and automatic updates](docs/registry.md). Use the registry instructions for managed containers. The local build commands below are for source installations.
+
 [Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
 
 ## New in ForgeSlice 0.5.0

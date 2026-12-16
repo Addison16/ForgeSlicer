@@ -2,6 +2,8 @@
 
 ForgeSlice 0.5.0 has two ways to use Orca. **Prepare** uses the mobile controls and a fresh command-line process for every plate. **Orca desktop** runs the Linux desktop application in another container. They share a version and an exchange folder. Each has its own settings.
 
+**Prebuilt Docker image** · `ghcr.io/addison16/forgeslicer:latest` · [Unraid, Compose and automatic updates](registry.md). Use the registry instructions for managed containers. The local build commands below are for source installations.
+
 | I want to | Where to go |
 | --- | --- |
 | Check the installed version or a new stable release | Settings → OrcaSlicer version → Check for updates |

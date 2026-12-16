@@ -2,6 +2,8 @@
 
 Use an x86-64 Linux host with Docker and current Docker Compose. The first build needs internet access to download Ubuntu packages, Python wheels and the pinned official OrcaSlicer AppImage. The app runs locally after that. Remote catalogs still require access to their respective sites.
 
+**Prebuilt Docker image** · `ghcr.io/addison16/forgeslicer:latest` · [Unraid, Compose and automatic updates](registry.md). Use the registry instructions for managed containers. The local build commands below are for source installations.
+
 ## Start with a private test
 
 Open a terminal in the project directory containing `compose.yaml`. Check that Compose is available and create a private settings file on the first install.

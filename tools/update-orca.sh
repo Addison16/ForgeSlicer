@@ -9,6 +9,14 @@ case "${1:---poll}" in
   *) echo 'Usage: bash tools/update-orca.sh [--poll|--update|--rollback|--rescue]' >&2; exit 2 ;;
 esac
 compose=(docker compose --profile studio)
+# This helper manages only locally built images. A stale timer must never
+# replace a registry installation or report a fictitious local upgrade.
+target=$("${compose[@]}" config --images forgeslice)
+if [[ $target != forgeslice:local ]]; then
+  [[ $mode == --poll ]] && exit 0
+  echo 'Use the configured container image updater for this project.' >&2
+  exit 1
+fi
 control() { "${compose[@]}" exec -T forgeslice python -m app.updates "$@"; }
 pin() { docker run --rm --network none --entrypoint cat "$1" /opt/orca/forge.lock; }
 valid_pin() { [[ $1 =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}\ [a-f0-9]{64}$ ]]; }

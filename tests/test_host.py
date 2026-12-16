@@ -12,6 +12,8 @@ FAKE = r"""#!/bin/bash
 set -eu
 echo "$*" >> calls
 case "$*" in
+  "compose --profile studio config --images forgeslice")
+    if [[ $MODE == registry ]]; then echo ghcr.io/addison16/forgeslicer:latest; else echo forgeslice:local; fi ;;
   "compose --profile studio ps -q studio") if [[ ${DESK:-} ]]; then echo desk; fi ;;
   "compose --profile studio ps -q forgeslice") echo web ;;
   *"app.updates plan "*)
@@ -66,6 +68,13 @@ class HostScript(unittest.TestCase):
             (folder / "calls").read_text(),
             folder / "docker/orca.local",
         )
+
+    def test_registry_ignores_stale_local_timer(self):
+        image, calls, pin = self.simulate("registry")
+        self.assertEqual(image, "old")
+        self.assertNotIn("app.updates plan", calls)
+        self.assertNotIn("build --target", calls)
+        self.assertFalse(pin.exists())
 
     def test_real_script_order_and_pinning(self):
         image, calls, pin = self.simulate("ok", DESK="1")

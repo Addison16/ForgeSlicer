@@ -16,6 +16,11 @@ acquire_lock() {
   exec 9> .forge-update.lock
   flock -n 9 || die "An image change or backup is running."
 }
+require_local_build() {
+  local target
+  target=$("${compose[@]}" config --images forgeslice)
+  [[ $target == forgeslice:local ]] || die "This project uses a prebuilt image. Update it through your container manager. See docs/registry.md."
+}
 control() { "${compose[@]}" exec -T forgeslice python -m app.updates "$@"; }
 timer_dir=/boot/config/plugins/forgeslice
 cron_file=$timer_dir/forgeslice.cron
@@ -36,6 +41,7 @@ timer() {
     echo "The managed timer is off. Any separately configured User Scripts entry is unchanged."
     return
   fi
+  require_local_build
   [[ $root =~ ^/mnt/[a-zA-Z0-9_./-]+$ ]] || die "For cron use a private path under /mnt with letters, digits, dots, dashes and underscores."
   # Do not register a privileged scheduled script from a writable public checkout.
   local path
@@ -91,6 +97,7 @@ install_app() {
     echo 'Keeping the existing .env, including the server address and volume.'
   fi
   "${compose[@]}" config --quiet
+  require_local_build
   local services=(forgeslice) prior_services=(forgeslice)
   if [[ -n $("${compose[@]}" ps -q studio) ]]; then
     [[ $gui == yes ]] || die 'Save work and stop studio before installing in web-only mode.'

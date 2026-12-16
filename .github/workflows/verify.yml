@@ -1,5 +1,8 @@
 name: Verify ForgeSlice
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -54,6 +57,24 @@ jobs:
           docker compose up -d --no-build --pull never --wait forgeslice
           docker compose exec -T forgeslice python -m app.updates release
           docker compose exec -T forgeslice test -s /exchange/staging_test.py
+      - name: Check conversion to registry containers with the restored data
+        run: |
+          set -euo pipefail
+          before=$(docker compose exec -T forgeslice sha256sum /data/access-key)
+          docker compose exec -T forgeslice touch /data/models/migration-check
+          docker tag forgeslice:local ghcr.io/addison16/forgeslicer:latest
+          export COMPOSE_FILE=compose.yaml:compose.ghcr.yaml
+          docker compose config --format json | python -c '
+          import json, sys
+          services = json.load(sys.stdin)["services"]
+          for key in ("forgeslice", "studio"):
+              assert services[key]["image"] == "ghcr.io/addison16/forgeslicer:latest"
+              assert "build" not in services[key]'
+          docker compose up -d --no-build --pull never --wait --wait-timeout 240 forgeslice studio
+          test "$before" = "$(docker compose exec -T forgeslice sha256sum /data/access-key)"
+          docker compose exec -T forgeslice test -f /data/models/migration-check
+          docker compose exec -T studio test -s /exchange/staging_test.py
+          docker compose exec -T forgeslice test -s /data/forge.db
           docker compose --profile studio down -v
       - name: Test on the runner with the same slicer
         run: |
@@ -62,3 +83,101 @@ jobs:
           python -m tools.samples_check
       - name: Check mobile workflows in WebKit
         run: FORGE_TEST_BROWSER=webkit python -m unittest discover -s tests -p test_mobile.py -v
+
+  publish:
+    name: Publish verified image to GHCR
+    needs: verify
+    if: >-
+      github.repository == 'Addison16/ForgeSlicer' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: forgeslicer-image-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      IMAGE: ghcr.io/addison16/forgeslicer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the production image and start both services
+        shell: bash
+        run: |
+          set -euo pipefail
+          export FORGESLICE_TAG="sha-$GITHUB_SHA"
+          docker build --platform linux/amd64 --target production \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.title=ForgeSlice" \
+            --label "org.opencontainers.image.description=Mobile slicer and Orca desktop for SimpleAF printers" \
+            --tag "$IMAGE:$FORGESLICE_TAG" .
+          compose=(docker compose -f compose.yaml -f compose.ghcr.yaml)
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up --no-build --pull never -d --wait --wait-timeout 240 forgeslice studio
+          curl -fsS http://127.0.0.1:8486/health
+          for service in forgeslice studio; do
+            test "$(docker inspect --format '{{.Config.Image}}' "$("${compose[@]}" ps -q "$service")")" = "$IMAGE:$FORGESLICE_TAG"
+          done
+          "${compose[@]}" exec -T forgeslice test -s /usr/share/doc/forgeslice/OrcaSlicer-source.txt
+          "${compose[@]}" exec -T forgeslice python - <<'PY'
+          import socket
+          with socket.socket(socket.AF_UNIX) as client:
+              client.settimeout(5)
+              client.connect("/wire/orca.sock")
+              assert client.recv(12).startswith(b"RFB ")
+          PY
+      - name: Push commit and release tags, then promote current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          source_image="$IMAGE:sha-$GITHUB_SHA"
+          docker push "$source_image"
+          docker pull "$source_image"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$source_image")" = "$GITHUB_SHA"
+          # A new packaging workflow can also publish the last stable application
+          # release when the application, dependencies and Orca pin are unchanged.
+          release=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD || true)
+          if [[ $GITHUB_REF_TYPE == tag ]]; then release=$GITHUB_REF_NAME; fi
+          if [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+             git diff --quiet "$release" HEAD -- app/ profiles/ samples/ static/ requirements.txt docker/orca.lock docker/install-orca.sh docker/desktop.sh; then
+            versioned="$IMAGE:${release#v}"
+            if docker manifest inspect "$versioned" >/dev/null 2>"$RUNNER_TEMP/lookup"; then
+              echo "Keeping published release $versioned"
+            elif grep -Eiq 'manifest unknown|no such manifest|manifest_unknown|not found' "$RUNNER_TEMP/lookup"; then
+              docker tag "$source_image" "$versioned"
+              docker push "$versioned"
+            else
+              cat "$RUNNER_TEMP/lookup" >&2
+              exit 1
+            fi
+          fi
+          # A slow build, a rerun of an old commit or a tag push must never roll back latest.
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ $head != "$GITHUB_SHA" ]]; then
+              echo "A newer commit is on main. Skipping promotion."
+              exit 0
+            fi
+            docker tag "$source_image" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+            docker pull "$IMAGE:latest"
+            test "$(docker image inspect --format '{{.Id}}' "$IMAGE:latest")" = "$(docker image inspect --format '{{.Id}}' "$source_image")"
+            echo "Verified authenticated pull of $IMAGE:latest" | tee -a "$GITHUB_STEP_SUMMARY"
+            if docker --config "$(mktemp -d)" pull "$IMAGE:latest"; then
+              echo "Verified anonymous pull of $IMAGE:latest" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::notice::Anonymous pull unavailable. Check GHCR package visibility or sign in on the Docker host."
+            fi
+          fi

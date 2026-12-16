@@ -40,6 +40,10 @@ RUN curl -fsSL --retry 4 https://codeload.github.com/novnc/noVNC/tar.gz/refs/tag
     && mkdir -p static/novnc && tar xzf /tmp/novnc.tgz --strip-components=1 -C static/novnc \
        noVNC-1.7.0/core noVNC-1.7.0/vendor noVNC-1.7.0/LICENSE.txt noVNC-1.7.0/AUTHORS \
     && rm /tmp/novnc.tgz
+COPY LICENSE docker/NOTICES.md docker/AGPL-3.0.txt /usr/share/doc/forgeslice/
+RUN read -r orca_version digest < /opt/orca/forge.lock \
+    && printf 'https://github.com/OrcaSlicer/OrcaSlicer/tree/v%s\n' "$orca_version" \
+       > /usr/share/doc/forgeslice/OrcaSlicer-source.txt
 COPY docker/desktop.sh /opt/desktop.sh
 COPY app/ app/
 COPY profiles/ profiles/

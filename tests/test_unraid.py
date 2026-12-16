@@ -12,6 +12,8 @@ FAKE = r"""#!/bin/bash
 set -eu
 echo "$*" >> calls
 case "$*" in
+  "compose --profile studio config --images forgeslice")
+    if [[ $MODE == registry ]]; then echo ghcr.io/addison16/forgeslicer:latest; else echo forgeslice:local; fi ;;
   "compose version"|"compose --profile studio config --quiet") ;;
   "compose --profile studio ps -q studio"|"compose --profile studio ps --all -q studio") if [[ $MODE != web ]]; then echo desk; fi ;;
   "compose --profile studio ps -q forgeslice") echo web ;;
@@ -103,6 +105,13 @@ class Unraid(unittest.TestCase):
         self.invoke("install", "--web-only", ok=False)
         self.invoke("install", "--web-only", mode="web")
         self.assertIn("--wait-timeout 240 forgeslice\n", self.calls())
+
+    def test_registry_preserves_deployment(self):
+        self.invoke("install", mode="registry", ok=False)
+        self.invoke("timer-on", mode="registry", ok=False)
+        self.assertNotIn("build forgeslice", self.calls())
+        self.assertNotIn("compose --profile studio up ", self.calls())
+        self.assertFalse(self.cron.exists())
 
     def test_install_and_recovery(self):
         self.invoke("install", "--bind", "0.0.0.0", ok=False)
