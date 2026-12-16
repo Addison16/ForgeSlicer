@@ -2,6 +2,15 @@
 # Run as root during the Ubuntu 24.04 image build. Never mounts FUSE.
 set -eu
 [ "$(dpkg --print-architecture)" = amd64 ] || { echo >&2 'ForgeSlice currently requires linux/amd64.'; exit 1; }
+dir=$(dirname "$(readlink -f "$0")")
+pin="$dir/orca.lock"
+if [ -f "$dir/orca.local" ]; then pin="$dir/orca.local"; fi
+read -r version digest < "$pin"
+if [ -n "${ORCA_VERSION:-}" ]; then
+  version=$ORCA_VERSION
+  digest=${ORCA_SHA256:?Supply the official SHA-256}
+fi
+printf '%s %s\n' "$version" "$digest" | grep -Ex '[0-9]+\.[0-9]+\.[0-9]+ [0-9a-f]{64}'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
@@ -13,9 +22,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 curl -fLsS --retry 4 --connect-timeout 20 --max-time 600 \
-  'https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.4/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.4.AppImage' \
+  "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v${version}/OrcaSlicer_Linux_AppImage_Ubuntu2404_V${version}.AppImage" \
   -o orca.AppImage
-echo 'aea86c5739040cec064a9e39b60ed3ac2eaa9e8955d2f5a72a2dc021cb91f594  orca.AppImage' | sha256sum -c -
+echo "$digest  orca.AppImage" | sha256sum -c -
 chmod +x orca.AppImage
 ./orca.AppImage --appimage-extract >/dev/null
 mv squashfs-root /opt/orca
@@ -23,3 +32,5 @@ mv squashfs-root /opt/orca
 chmod -R a+rX /opt/orca
 /opt/orca/AppRun --help >orca-help.txt
 grep -q -- '--export-statistics' orca-help.txt
+grep -Fxq "OrcaSlicer-$version:" orca-help.txt
+printf '%s %s\n' "$version" "$digest" > /opt/orca/forge.lock

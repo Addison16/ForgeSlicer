@@ -18,6 +18,8 @@ services:
       - "${FORGESLICE_BIND:-127.0.0.1}:${FORGESLICE_PORT:-8486}:8486"
     volumes:
       - "${FORGESLICE_VOLUME:-forge-data}:/data"
+      - studio-wire:/wire:ro
+      - studio-files:/exchange
     environment:
       FORGESLICE_DATA: /data
       FORGESLICE_PASSWORD: "${FORGESLICE_PASSWORD:-}"
@@ -34,6 +36,34 @@ services:
       MANYFOLD_TOKEN: "${MANYFOLD_TOKEN:-}"
       MANYFOLD_CLIENT_ID: "${MANYFOLD_CLIENT_ID:-}"
       MANYFOLD_CLIENT_SECRET: "${MANYFOLD_CLIENT_SECRET:-}"
+
+  studio:
+    profiles: ["studio"]
+    # Always run the image built for the web service, never pull another version.
+    image: forgeslice:local
+    pull_policy: never
+    depends_on: [forgeslice]
+    platform: linux/amd64
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    shm_size: 512m
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=1g
+    networks: [desktop]
+    volumes:
+      - studio-home:/studio
+      - studio-wire:/wire
+      - studio-files:/exchange
+    command: ["dbus-run-session", "--", "bash", "/opt/desktop.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /wire/orca.sock && test -f /wire/ready && DISPLAY=:9 xdotool getdisplaygeometry"]
+      start_period: 120s
+      interval: 10s
+      timeout: 5s
+      retries: 4
 
   simulator:
     profiles: ["simulator"]
@@ -52,5 +82,11 @@ services:
     # No published port. Reachable only on the Compose network.
     expose: ["17125"]
 
+networks:
+  desktop:
+
 volumes:
+  studio-home:
+  studio-wire:
+  studio-files:
   forge-data:

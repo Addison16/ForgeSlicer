@@ -24,9 +24,23 @@ CMD ["python", "-m", "tools.simulator", "--host", "0.0.0.0", "--port", "17125"]
 
 FROM python-base AS production
 ENV FORGESLICE_DATA=/data ORCA_BIN=/opt/orca/AppRun
-COPY docker/install-orca.sh /tmp/install-orca.sh
+# Run the optional desktop in a separate container. Only the web service serves noVNC.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      tigervnc-standalone-server openbox dbus-x11 xdotool libgl1-mesa-dri libglx-mesa0 x11-xkb-utils \
+      xkb-data fonts-liberation libnotify4 xdg-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 -o 10001 -g 10001 /studio /wire /exchange
+COPY docker/install-orca.sh docker/orca.* /tmp/
+ARG ORCA_VERSION
+ARG ORCA_SHA256
 RUN sh /tmp/install-orca.sh && rm /tmp/install-orca.sh \
     && install -d -m 0700 -o 10001 -g 10001 /data
+RUN curl -fsSL --retry 4 https://codeload.github.com/novnc/noVNC/tar.gz/refs/tags/v1.7.0 -o /tmp/novnc.tgz \
+    && echo 'b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6  /tmp/novnc.tgz' | sha256sum -c - \
+    && mkdir -p static/novnc && tar xzf /tmp/novnc.tgz --strip-components=1 -C static/novnc \
+       noVNC-1.7.0/core noVNC-1.7.0/vendor noVNC-1.7.0/LICENSE.txt noVNC-1.7.0/AUTHORS \
+    && rm /tmp/novnc.tgz
+COPY docker/desktop.sh /opt/desktop.sh
 COPY app/ app/
 COPY profiles/ profiles/
 COPY samples/ samples/

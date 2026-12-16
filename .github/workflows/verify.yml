@@ -18,9 +18,17 @@ jobs:
           NEXPRINT_INBOX="$RUNNER_TEMP" docker compose -f compose.yaml -f compose.nexprint.yaml config --quiet
           docker compose --profile simulator config --quiet
           docker compose --profile simulator build
-          docker compose --profile simulator up --no-build -d --wait
+          trap 'docker compose --profile studio logs --tail=100 studio' ERR
+          docker compose --profile simulator --profile studio up --no-build -d --wait --wait-timeout 165
+          docker compose exec -T forgeslice python - <<'PY'
+          import socket
+          with socket.socket(socket.AF_UNIX) as client:
+              client.settimeout(5)
+              client.connect("/wire/orca.sock")
+              assert client.recv(12).startswith(b"RFB ")
+          PY
           curl --fail http://127.0.0.1:8486/health
-          docker compose --profile simulator down -v
+          docker compose --profile simulator --profile studio down -v
       - name: Test on the runner with the same slicer
         run: |
           python -m pip install -r requirements-dev.txt

@@ -8,3 +8,4 @@ data/
 .pytest_cache/
 node_modules/
 .ruff_cache/
+docker/orca.local
