@@ -91,6 +91,138 @@ class Api(unittest.TestCase):
         payload = dict(machine="k1max", name="Test K1 Max", url="http://printer.invalid:7125")
         return self.ok(client.post("/api/printers", json={**payload, **changes}))
 
+    def test_desktop_policy_and_exchange(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        from app import studio
+
+        with (
+            patch.object(studio, "ready", return_value=True),
+            patch.object(studio, "EXCHANGE", self.data / "exchange"),
+        ):
+            studio.EXCHANGE.mkdir()
+            with self.client() as guest:
+                with (
+                    self.assertRaises(WebSocketDisconnect),
+                    guest.websocket_connect(
+                        "wss://forge.test/api/studio/screen", headers={"origin": "https://forge.test"}
+                    ),
+                ):
+                    self.fail()
+            c = self.connected()
+            with (
+                self.assertRaises(WebSocketDisconnect),
+                c.websocket_connect(
+                    "wss://forge.test/api/studio/screen", headers={"origin": "https://other.invalid"}
+                ),
+            ):
+                self.fail()
+            plugin = b"# plain upload only\n"
+            for name in ("example.py", "texture-1.0.0-py3-none-any.whl"):
+                self.ok(c.post("/api/studio/plugin", files={"file": (name, plugin)}))
+                self.assertEqual((studio.EXCHANGE / name).read_bytes(), plugin)
+                self.assertEqual(
+                    c.post("/api/studio/plugin", files={"file": (name, plugin)}).status_code, 400
+                )
+            for name in ("../illegal.py", "other.sh", "user.json", "x.py/other.py"):
+                self.assertEqual(
+                    c.post("/api/studio/plugin", files={"file": (name, plugin)}).status_code, 400
+                )
+            m = self.sample(c)
+            copy = self.ok(c.post("/api/studio/export/" + m["id"]))["name"]
+            os.utime(studio.EXCHANGE / copy, (1, 1))
+            (studio.EXCHANGE / "link.stl").symlink_to(self.data / "forge.db")
+            self.assertEqual(
+                c.post("/api/studio/plugin", files={"file": ("link.stl", plugin)}).status_code, 400
+            )
+            files = self.ok(c.get("/api/studio/files"))
+            self.assertEqual([f["name"] for f in files], [copy])
+            imported = self.ok(c.post("/api/studio/import/" + files[0]["id"]))
+            self.assertEqual(imported["format"], "STL")
+            self.assertNotEqual(imported["id"], m["id"])
+            self.assertEqual(store.records("jobs"), [])
+
+    def test_mobile_addons_only_accept_whitelisted_options(self):
+        c = self.connected()
+        for item in self.ok(c.get("/api/state"))["catalog"]:
+            self.ok(c.post("/api/addons/preview", json=item))
+            saved = self.ok(c.post("/api/addons", json=item))
+            self.assertEqual(saved["changes"], item["changes"])
+            self.ok(c.post("/api/addons", json=item))
+            self.assertEqual(len(store.records("addons")), 1)
+            self.ok(c.delete("/api/addons/" + saved["id"]))
+        for changes in (
+            {"temp": 280},
+            {"script": "bad"},
+            {"infill": 110},
+            {"pattern": "bad"},
+            {"walls": True},
+            {"walls": None},
+            {},
+        ):
+            self.assertEqual(c.post("/api/addons", json={**item, "changes": changes}).status_code, 400)
+        self.assertEqual(c.post("/api/addons", json={**item, "version": 2}).status_code, 400)
+
+    def test_release_checks_and_rollback_policy(self):
+        from app import updates
+
+        c = self.connected()
+        with (
+            patch.object(updates, "installed", return_value="2.5.4"),
+            patch.object(updates, "fetch", return_value=("2.5.5", "a" * 64)) as fetch,
+        ):
+            self.assertTrue(self.ok(c.post("/api/updates/check"))["newer"])
+            self.ok(c.post("/api/updates/check"))
+            fetch.assert_called_once()
+            self.assertEqual(c.post("/api/updates/update").status_code, 400)
+            updates.plan("2.5.3", False)
+            self.assertEqual(self.ok(c.post("/api/updates/update"))["requested"], "update")
+            self.ok(c.post("/api/updates/cancel"))
+            self.assertTrue(self.ok(c.post("/api/updates/auto"))["auto"])
+            with patch("builtins.print") as output:
+                updates.plan("2.5.3", True)
+                output.assert_not_called()
+                updates.plan("2.5.3", False)
+                output.assert_called_with("auto", "2.5.5")
+            self.assertFalse(self.ok(c.post("/api/updates/rollback"))["auto"])
+            updates.mark("done", "2.5.4")
+            self.assertEqual(self.ok(c.get("/api/updates"))["requested"], "")
+            self.assertEqual(c.post("/api/updates/unknown").status_code, 400)
+            self.assertEqual(
+                c.post("/api/updates/check", headers={"Origin": "https://other.invalid"}).status_code,
+                403,
+            )
+
+    def test_updater_lease_and_print_guard(self):
+        from app import updates
+
+        c = self.connected()
+        m = self.sample(c)
+        self.printer(c)
+        with patch.object(updates, "Printer") as printer:
+            printer.return_value.status = AsyncMock(return_value={"ready": False, "state": "printing"})
+            self.assertEqual(updates.cli(["reserve"]), 3)
+            self.assertFalse(updates.locked())
+            printer.return_value.status.side_effect = TimeoutError()
+            self.assertEqual(updates.cli(["reserve"]), 3)
+            printer.return_value.status = AsyncMock(return_value={"ready": True})
+            for key in ("transfer", "desktop"):
+                updates.save(key, until=time.time() + 30)
+                self.assertEqual(updates.cli(["reserve"]), 3)
+                updates.save(key, until=0)
+            store.put("jobs", dict(id="busy", state="slicing"))
+            self.assertEqual(updates.cli(["reserve"]), 3)
+            store.remove("jobs", "busy")
+            self.assertEqual(updates.cli(["reserve"]), 0)
+            self.assertTrue(updates.locked())
+            self.assertEqual(
+                c.post("/api/jobs", json={"model": m["id"], "machine": "k1max"}).status_code, 409
+            )
+            self.assertEqual(c.post("/api/jobs/none/send", json={}).status_code, 409)
+            self.assertEqual(c.get("/health").status_code, 200)
+            updates.mark("restored")
+            self.assertFalse(updates.locked())
+
     def test_first_launch_key_survives_restart(self):
         os.environ.pop("FORGESLICE_PASSWORD")
         with self.assertLogs(main.LOG, "WARNING"), self.client() as client:

@@ -1,0 +1,49 @@
+"""CI only. Exercise the real desktop in an isolated, empty Compose project."""
+
+import subprocess
+import time
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def compose(*args):
+    return subprocess.check_output(
+        ["docker", "compose", "--profile", "studio", *args], text=True
+    ).strip()
+
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch()
+    page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto("http://127.0.0.1:8486")
+    page.fill("[name=password]", compose("exec", "-T", "forgeslice", "cat", "/data/access-key"))
+    page.click("#login button")
+    page.click("[data-action=settings]")
+    page.click("[data-action=studio]")
+    page.click("[data-action=connect-studio]")
+    expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
+    page.wait_for_function(
+        """() => {
+      const canvas=document.querySelector('#desktop-view canvas')
+      if (!canvas || canvas.width < 1000) return false
+      const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data
+      const colors=new Set()
+      for(let j=0;j<pixels.length;j+=112)colors.add(pixels[j])
+      return colors.size > 12
+    }""",
+        timeout=30000,
+    )
+    page.click("[data-action=zoom]")
+    page.set_viewport_size({"width": 844, "height": 390})
+    page.click("[data-action=zoom]")
+    page.click("[data-action=exchange]")
+    page.wait_for_selector("[data-action=exchange].wide")
+    page.click("[data-action=close]")
+    page.click("[data-action=leave-studio]")
+    page.wait_for_selector("#systems")
+    assert not errors, errors
+    browser.close()
+    time.sleep(2)
+    print("Phone connected to the real Orca desktop, received pixels and disconnected.")

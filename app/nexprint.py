@@ -57,12 +57,12 @@ def _key(name, st):
     return hashlib.sha256(repr(identity).encode()).hexdigest()
 
 
-def _listed(fd):
+def _listed(fd, extensions):
     files = []
     with os.scandir(fd) as scan:
         for entry in scan:
             name = entry.name
-            if name.startswith(".") or not name.lower().endswith((*MODELS, ".zip")):
+            if name.startswith(".") or not name.lower().endswith(extensions):
                 continue
             try:
                 st = entry.stat(follow_symlinks=False)
@@ -80,12 +80,12 @@ def _listed(fd):
     return sorted(files, key=lambda f: f["modified"], reverse=True)[:60]
 
 
-def inbox(key="", target=None):
+def inbox(key="", target=None, *, folder=None, extensions=(*MODELS, ".zip")):
     """Only read completed regular files in the root. Never trust a client path."""
     try:
-        fd = os.open(_folder(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(folder or _folder(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            files = _listed(fd)
+            files = _listed(fd, extensions)
             if target is None:
                 return files
             match = next((row for row in files if row["id"] == key), None)
@@ -107,7 +107,7 @@ def inbox(key="", target=None):
         finally:
             os.close(fd)
     except OSError:
-        raise ValueError("Cannot read the Nexprint inbox. Check folder access or use Files.") from None
+        raise ValueError("Cannot read the shared folder. Check folder access or use Files.") from None
 
 
 def _copy(src, target, size):

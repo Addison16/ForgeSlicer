@@ -13,6 +13,7 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 from app import orca
+from app.updates import installed as orca_version
 
 try:
     from playwright.sync_api import sync_playwright
@@ -87,6 +88,40 @@ class Mobile(unittest.TestCase):
         self.p.locator(
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
+
+    def test_settings_extensions_and_version(self):
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 700})
+        self.act("settings")
+        self.act("updates")
+        p.wait_for_selector(".version-card")
+        self.assertIn(orca_version(), p.locator(".version-card").inner_text())
+        self.act("update-setting", "daily")
+        p.wait_for_selector('[data-v="daily"][aria-pressed=true]')
+        self.assertTrue(p.locator('[data-v="auto"]').is_disabled())
+        self.act("update-setting", "off")
+        self.act("close")
+        self.act("studio")
+        p.wait_for_selector(".setup-line")
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
+        self.act("close")
+        self.act("addons")
+        self.act("review-addon", "0")
+        self.act("install-addon")
+        p.wait_for_selector('[data-action="remove-addon"]')
+        self.act("close")
+        p.click('nav a[href="#discover"]')
+        self.act("sample", "axis")
+        self.act("open-model")
+        p.wait_for_selector("#fitmsg.good")
+        p.locator("summary").filter(has_text="Mobile add-ons").click()
+        self.act("apply-addon")
+        self.act("confirm")
+        self.assertEqual(p.locator('[data-option="infill"]').input_value(), "25")
+        self.assertEqual(p.locator('[data-option="walls"]').input_value(), "5")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        self.assertFalse(self.errors)
 
     def test_phone_print(self):
         p = self.p

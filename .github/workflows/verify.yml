@@ -13,6 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Prepare browser tests
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m playwright install --with-deps chromium
       - name: Validate deployment
         run: |
           NEXPRINT_INBOX="$RUNNER_TEMP" docker compose -f compose.yaml -f compose.nexprint.yaml config --quiet
@@ -28,11 +32,15 @@ jobs:
               assert client.recv(12).startswith(b"RFB ")
           PY
           curl --fail http://127.0.0.1:8486/health
+          python tools/desktop_check.py
+          bash tools/update-orca.sh --poll
+          # Exercise switching and data persistence with a disposable rollback target.
+          docker tag forgeslice:local forgeslice:previous
+          bash tools/update-orca.sh --rollback
+          test -s docker/orca.local
           docker compose --profile simulator --profile studio down -v
       - name: Test on the runner with the same slicer
         run: |
-          python -m pip install -r requirements-dev.txt
-          python -m playwright install --with-deps chromium
           sudo sh docker/install-orca.sh
           python -m unittest discover -s tests -v
           python -m tools.samples_check

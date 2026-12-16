@@ -12,3 +12,5 @@ tests
 tools/*
 !tools/simulator.py
 docs
+.forge-update.lock
+docker/.pin-new

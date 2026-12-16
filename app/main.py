@@ -18,12 +18,12 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import mesh, monitor, nexprint, orca, sources, spools, thumbnails
+from . import extensions, mesh, monitor, nexprint, orca, sources, spools, studio, thumbnails, updates
 from .printer import Printer, validate_config
 from .store import DATA, JOBS, MODELS, PROFILES, ROOT, get, init, put, records, remove
 
@@ -36,6 +36,7 @@ locks = defaultdict(asyncio.Lock)
 model_slots = asyncio.Semaphore(2)
 queue_event = asyncio.Event()
 running = {}
+transfers = set()
 samples = []
 secret = ""
 COOKIE = "forge_session"
@@ -178,12 +179,14 @@ async def lifespan(app):
             remove("sessions", session["id"])
     task = asyncio.create_task(worker_loop())
     alerts = asyncio.create_task(monitor.run())
+    update_task = asyncio.create_task(updates.daily())
     try:
         yield
     finally:
+        update_task.cancel()
         alerts.cancel()
         task.cancel()
-        await asyncio.gather(task, alerts, return_exceptions=True)
+        await asyncio.gather(task, alerts, update_task, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -215,7 +218,7 @@ async def guard(request: Request, call_next):
                 )
             limit = (
                 MAX + 1024**2
-                if path in ("/api/upload", "/api/nexprint/upload")
+                if path in ("/api/upload", "/api/nexprint/upload", "/api/studio/plugin")
                 else 12 * 1024**2
                 if path == "/api/profiles"
                 else 65536
@@ -231,7 +234,19 @@ async def guard(request: Request, call_next):
             session = get("sessions", session_id(request))
             if not session or session["expires"] < time.time():
                 return fail(401, "Sign in to your server.")
-    response = await call_next(request)
+    transfer = path.startswith("/api/jobs/") and path.endswith("/send") and request.method == "POST"
+    if transfer:
+        transfers.add(id(request))
+        updates.save("transfer", until=time.time() + 1800)
+    try:
+        if (transfer or path == "/api/jobs" and request.method == "POST") and updates.locked():
+            return fail(409, "An image change is in progress. Reconnect shortly.")
+        response = await call_next(request)
+    finally:
+        if transfer:
+            transfers.discard(id(request))
+            if not transfers:
+                updates.save("transfer", until=0)
     response.headers["Cache-Control"] = (
         "no-store" if path.startswith(("/api/", "/_monitor/")) else "no-cache"
     )
@@ -317,9 +332,85 @@ def state():
         "models": records("models"),
         "jobs": records("jobs"),
         "slicer": orca.available(),
+        "updates": updates.status(),
+        "addons": extensions.available(),
+        "catalog": extensions.CATALOG,
         "spoolman": spools.enabled(),
         "monitor": monitor.settings(),
     }
+
+
+@app.get("/api/updates")
+def update_status():
+    return updates.status()
+
+
+@app.post("/api/updates/{action}")
+async def update_action(action: str):
+    async with locks["updates"]:
+        if action == "check":
+            return await asyncio.to_thread(updates.check)
+        return updates.request(action)
+
+
+@app.post("/api/addons/preview")
+def preview_addon(entry: dict):
+    return extensions.validate(entry)
+
+
+@app.post("/api/addons")
+def install_addon(entry: dict):
+    return extensions.install(entry)
+
+
+@app.delete("/api/addons/{key}")
+def remove_addon(key: str):
+    remove("addons", key)
+    return {"ok": True}
+
+
+@app.websocket("/api/studio/screen")
+async def studio_screen(ws: WebSocket):
+    await studio.connect(ws, session_id(ws), updates.locked)
+
+
+@app.post("/api/studio/plugin")
+async def stage_plugin(file: UploadFile):
+    studio.require_ready()
+    with tempfile.TemporaryDirectory(dir=DATA) as d:
+        path = Path(d) / "plugin"
+        name = await stage_upload(file, path)
+        return await asyncio.to_thread(studio.export_file, path, name, True)
+
+
+@app.post("/api/studio/export/{key}")
+async def desktop_export(key: str):
+    model = item("models", key)
+    return await asyncio.to_thread(
+        studio.export_file, MODELS / model["id"] / model["file"], model["original"]
+    )
+
+
+@app.get("/api/studio/files")
+def desktop_files():
+    return studio.files()
+
+
+@app.post("/api/studio/import/{key}")
+async def desktop_import(key: str):
+    with tempfile.TemporaryDirectory(dir=DATA) as d:
+        path = Path(d) / "model"
+        name = await asyncio.to_thread(studio.files, key, path)
+        return await save_model(
+            path,
+            name,
+            {
+                "title": Path(name).stem[:128],
+                "provider": "local",
+                "image": "",
+                "collection": "Orca desktop",
+            },
+        )
 
 
 @app.get("/api/search")
@@ -595,6 +686,7 @@ async def create_job(b: Slice):
             title=m["title"],
             image=m["image"],
             state="queued",
+            orca_version=updates.installed(),
             progress=0,
             history=[],
         ),

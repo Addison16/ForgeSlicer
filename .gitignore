@@ -9,3 +9,5 @@ data/
 node_modules/
 .ruff_cache/
 docker/orca.local
+.forge-update.lock
+docker/.pin-new

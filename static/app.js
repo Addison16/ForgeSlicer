@@ -1,3 +1,4 @@
+import { workshop } from './workshop.js'
 import { mountModel, mountLayer } from './viewer.js'
 import { createNexprint, nexModel } from './nexprint.js'
 
@@ -220,6 +221,7 @@ function login() {
     ${formBtn('Sign in', 'arrow-right')}<details><summary>Where is my key?</summary><p>Use your configured ForgeSlice password. On a new installation without a password, look for the first sign-in key in your container log or /data/access-key.</p></details></form>`
 }
 function clean() {
+  studio.unmount()
   nex.unmount()
   viewer?.dispose()
   viewer = null
@@ -245,6 +247,7 @@ function chrome() {
         `<a href="#${id}" ${(route === 'review' ? 'jobs' : route) === id ? 'aria-current="page"' : ''}>${i(icon, 23)}${label}${id === 'jobs' ? '<b id="qbadge"></b>' : ''}</a>`,
     )
     .join('')
+  if(db.updates.newer) $('button[data-action="settings"]').classList.add('has-update')
   statusDot()
   badge()
 }
@@ -257,10 +260,10 @@ function render() {
   clean()
   close()
   ;[route, routeId] = location.hash.slice(1).split('/')
-  if (![...tabs.map((t) => t[0]), 'review', 'settings'].includes(route)) route = 'discover'
+  if (![...tabs.map((t) => t[0]), 'review', 'settings', 'desktop'].includes(route)) route = 'discover'
   chrome()
   window.scrollTo({ top: 0, behavior: 'instant' })
-  ;({ discover, library, prepare, jobs, review, live, settings })[route]()
+  ;({ discover, library, prepare, jobs, review, live, settings, desktop: studio.desktop })[route]()
 }
 function thumb(m) {
   const url = safeUrl(m.image)
@@ -650,6 +653,7 @@ function sliceSettings() {
   <div class="row equal">${btn('fit', 'Fit to bed', 'maximize-2')}${btn('reset-transform', 'Reset', 'rotate-ccw')}</div><p>Orca arranges the final copies and applies auto orientation during slicing. Check the layers before printing.</p>`,
     'move-3d',
   )}
+  ${db.addons.some(a=>!a.disabled) ? group('Mobile add-ons',db.addons.filter(a=>!a.disabled).map(a=>btn('apply-addon',esc(a.name),'zap','wide',a.id)).join(''),'package-open') : ''}
   ${group('Profiles & saved setups', profileUI(), 'bookmark')}
   ${group('Strength & finish', optionsGrid('pattern walls top bottom seam wall_generator ironing compensation'), 'layers')}
   ${group('Support & adhesion', optionsGrid('bed_type angle brim brim_width skirt raft'), 'box')}
@@ -1146,6 +1150,7 @@ function settings() {
     `<div class="settingsgrid"><div><div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
     <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id)).join('') || btn('add-printer', 'Connect a SimpleAF printer', 'printer', 'listbtn')}</section>
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
+    <div id="systems">${studio.summary()}</div>
     <section class="panel pad"><h3>Printer, process & filament profiles</h3><p>Import JSON or a preset bundle from OrcaSlicer. Only supported values are applied. Custom G-code is excluded.</p>${btn('profile', 'Import profiles', 'upload', 'wide')}
     ${db.profiles.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}<small>${esc(p.type)} · ${p.fields.length} settings</small></span>${ib('del-profile', 'trash-2', 'Delete profile', p.id)}</div>`).join('')}
     ${db.presets.length ? '<h3 class="gap">Saved setups</h3>' : ''}
@@ -1163,7 +1168,7 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.2.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.3.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
@@ -1190,7 +1195,14 @@ const nex = createNexprint({
     else toast('Added to Library')
   },
 })
+const studio = workshop({
+  api, $, esc, i, page, btn, ib, sheet, note, close, toast, link, confirmAction, report, date, refresh, settings, navTo,
+  current: () => db,
+  apply: changes => { Object.assign(draft.options, changes); updateSetup('Mobile add-ons') },
+  imported: m => { db.models.unshift(m); startDraft(m) },
+})
 const actions = {
+  ...studio.actions,
   ...nex.actions,
   'nex-search': () => nex.open(query),
   usage: usageForm,
@@ -1563,6 +1575,15 @@ document.addEventListener('change', (e) => {
 async function poll() {
   if (!db || document.hidden) return
   if (Date.now() - lastSense > (route === 'live' ? 2100 : 18000)) sense()
+  if (route === 'settings' && !modal.open && $('#systems') && Date.now() - (db.lastUpdateCheck || 0) > 15000) {
+    const data = db
+    db.lastUpdateCheck = Date.now()
+    api('updates').then(u => {
+      if (data !== db || !$('#systems')) return
+      db.updates = u
+      $('#systems').innerHTML = studio.summary()
+    }).catch(()=>{})
+  }
   if (route !== 'jobs' && !db.jobs.some((j) => ['queued', 'slicing'].includes(j.state))) return
   const cycle = pageCycle,
     prev = find('jobs', routeId)
