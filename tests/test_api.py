@@ -204,6 +204,134 @@ class Api(unittest.TestCase):
         self.ok(client.delete("/api/profiles/" + uploaded[0]["id"]))
         self.assertEqual(self.ok(client.get("/api/state"))["profiles"], [])
 
+    def test_nexprint_download_upload_and_source(self):
+        client = self.connected()
+        self.assertFalse(self.ok(client.get("/api/state"))["nexprint_inbox"])
+        self.assertEqual(client.get("/api/nexprint/inbox").status_code, 400)
+        path = "/api/nexprint/upload"
+        payload = {"file": ("cube.STL", (main.ROOT / "samples/axis.stl").read_bytes())}
+        for url in [
+            "https://nexprint.com@example.org/models/G123",
+            "https://www.nexprint.com.evil.test/models/G123",
+            "https://nexprint.com:123/models/G123",
+            "http://nexprint.com/models/G123",
+            "https://nexprint.com/models/..%2Fbad",
+            "https://nexprint.com/redirect",
+        ]:
+            self.assertEqual(client.post(path, data={"source_url": url}, files=payload).status_code, 400)
+        self.assertFalse(store.records("models"))
+        url = "https://nexprint.com/models/G6809973?utm_source=discard&printConfigId=314#ignored"
+        res = self.ok(client.post(path, data={"source_url": url}, files=payload))
+        self.assertEqual(res["provider"], "nexprint")
+        self.assertEqual(res["category"], "Nexprint")
+        self.assertEqual(res["url"], "https://www.nexprint.com/en/models/G6809973?printConfigId=314")
+        self.assertEqual(res["meta"]["dimensions"], [20] * 3)
+        self.assertEqual(client.get(res["image"]).status_code, 200)
+        self.assertEqual(client.post(path, files={"file": ("bad.stl", b"G28")}).status_code, 400)
+        self.assertEqual(client.post(path, files={"file": ("bad.gcode", b"G28")}).status_code, 400)
+        self.assertFalse(store.records("jobs"))
+        self.ok(client.post("/api/logout"))
+        self.assertEqual(client.get("/api/nexprint/inbox").status_code, 401)
+        self.assertEqual(client.post(path, files=payload).status_code, 401)
+
+    def test_nexprint_3mf_picks_geometry_only(self):
+        client = self.connected()
+        src = io.BytesIO()
+        with ZipFile(src, "w") as archive:
+            archive.writestr(
+                "3D/3dmodel.model",
+                """<model unit="millimeter"><resources><object id="1"><mesh><vertices>
+                <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/>
+                <vertex x="0" y="15" z="0"/><vertex x="0" y="0" z="8"/>
+                </vertices><triangles>
+                <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+                <triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/>
+                </triangles></mesh></object></resources>
+                <build><item objectid="1"/></build></model>""",
+            )
+            archive.writestr("Metadata/plate_1.gcode", "; DO_NOT_EXECUTE")
+        row = self.ok(
+            client.post("/api/nexprint/upload", files={"file": ("Nexprint.3mf", src.getvalue())})
+        )
+        self.assertEqual(row["format"], "3MF")
+        self.assertEqual(row["meta"]["dimensions"], [20, 15, 8])
+        response = client.get("/api/models/" + row["id"] + "/preview")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(b"DO_NOT_EXECUTE", response.content)
+        self.assertFalse(store.records("jobs"))
+        self.printers.assert_not_called()
+
+    def test_nexprint_read_only_inbox(self):
+        folder = self.data / "incoming"
+        folder.mkdir()
+        os.environ["NEXPRINT_INBOX"] = str(folder)
+        client = self.connected()
+        self.assertTrue(self.ok(client.get("/api/state"))["nexprint_inbox"])
+        content = (main.ROOT / "samples/axis.stl").read_bytes()
+        path = folder / "Cube.STL"
+        for name in ("Cube.STL", ".secret.stl", "test.crdownload", "bad.gcode", "busy.3mf", "link.stl"):
+            p = folder / name
+            p.write_bytes(content)
+            os.utime(p, (10, 10))
+        os.link(folder / "link.stl", folder / "other.stl")
+        (folder / "alias.stl").symlink_to(path)
+        (folder / "sub.stl").mkdir()
+        os.utime(folder / "busy.3mf", (time.time() + 3600,) * 2)
+        rows = self.ok(client.get("/api/nexprint/inbox"))
+        self.assertEqual([row["name"] for row in rows], ["Cube.STL"])
+        self.assertNotIn(str(folder), str(rows))
+        data = {"inbox_id": rows[0]["id"]}
+        api = "/api/nexprint/upload"
+        self.assertEqual(client.post(api, data={"inbox_id": "../Cube.STL"}).status_code, 400)
+        self.assertEqual(
+            client.post(api, data=data, files={"file": ("cube.stl", content)}).status_code, 400
+        )
+        self.assertEqual(self.ok(client.post(api, data=data))["original"], "Cube.STL")
+        self.assertEqual(path.read_bytes(), content)
+        os.utime(path, (20, 20))
+        self.assertEqual(client.post(api, data=data).status_code, 400)
+        path.unlink()
+        path.symlink_to(folder / ".secret.stl")
+        self.assertEqual(client.post(api, data=data).status_code, 400)
+        self.assertEqual(len(store.records("models")), 1)
+
+    def test_nexprint_zip_choice(self):
+        client = self.connected()
+        stl = (main.ROOT / "samples/axis.stl").read_bytes()
+        api = "/api/nexprint/upload"
+
+        def payload(entries):
+            src = io.BytesIO()
+            with ZipFile(src, "w") as z:
+                for n, b in entries:
+                    z.writestr(n, b)
+            return {"file": ("models.zip", src.getvalue())}
+
+        invalid = [
+            ("../outside.stl", stl),
+            ("/absolute.stl", stl),
+            ("junk.gcode", b"G28"),
+            ("__MACOSX/cube.stl", stl),
+        ]
+        for files in [
+            payload(invalid),
+            {"file": ("bad.zip", b"corrupt")},
+            payload([("broken.stl", b"bad")]),
+        ]:
+            self.assertEqual(client.post(api, files=files).status_code, 400)
+        self.assertEqual(
+            self.ok(client.post(api, files=payload(invalid + [("one.stl", stl)])))["title"], "one"
+        )
+        files = payload([("sub/left.stl", stl), ("right.stl", stl)] + invalid)
+        parts = self.ok(client.post(api, files=files))["parts"]
+        self.assertEqual([p["name"] for p in parts], ["sub/left.stl", "right.stl"])
+        self.assertEqual(len(store.records("models")), 1)
+        self.assertEqual(client.post(api, files=files, data={"part": "2"}).status_code, 400)
+        row = self.ok(client.post(api, files=files, data={"part": parts[0]["id"]}))
+        self.assertEqual(row["original"], "left.stl")
+        self.assertEqual(row["meta"]["dimensions"], [20] * 3)
+        self.assertFalse(store.records("jobs"))
+
     def test_search_to_import_without_network(self):
         client = self.connected()
         model = dict(

@@ -131,7 +131,7 @@ def _part(name, relative_to=""):
     return posixpath.normpath(posixpath.join(posixpath.dirname(relative_to), path)).lstrip("/")
 
 
-def _archive_directory(path):
+def check_archive_directory(path):
     # Bound the actual central directory before zipfile allocates a ZipInfo per
     # record. Some Orca builds emit ZIP64 records even for small projects.
     with path.open("rb") as f:
@@ -368,7 +368,7 @@ def _plate_map(archive, entries, items):
 
 
 def _read_3mf(path):
-    _archive_directory(path)
+    check_archive_directory(path)
     with zipfile.ZipFile(path) as archive:
         entries = _entries(archive)
         root = _root_model(archive, entries)

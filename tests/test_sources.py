@@ -48,8 +48,19 @@ class Sources(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("test-secret", data)
         with patch.dict(os.environ, {"THINGIVERSE_TOKEN": "", "MANYFOLD_URL": ""}):
             self.assertEqual(
-                {"printables", "commons", "github"}, {i["id"] for i in s.providers() if i["enabled"]}
+                {"printables", "commons", "github", "nexprint"},
+                {i["id"] for i in s.providers() if i["enabled"]},
             )
+
+    async def test_nexprint_uses_browser_only(self):
+        self.assertTrue(next(p for p in s.providers() if p["id"] == "nexprint")["browser"])
+        self.intercept(lambda req: self.fail("No server request to Nexprint is expected"))
+        with self.assertRaisesRegex(s.SourceError, "Open Nexprint"):
+            await s.search("nexprint", "stand")
+        with self.assertRaisesRegex(s.SourceError, "Open Nexprint"):
+            await s.detail("nexprint", "G6809973")
+        with self.assertRaisesRegex(s.SourceError, "Open Nexprint"):
+            await s.download("nexprint", "G6809973", "1", self.target)
 
     def test_extract_ids_only(self):
         links = {

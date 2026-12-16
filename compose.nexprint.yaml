@@ -1,0 +1,12 @@
+# Optional. Only point this at a dedicated folder for finished model downloads.
+services:
+  forgeslice:
+    environment:
+      NEXPRINT_INBOX: /nexprint-inbox
+    volumes:
+      - type: bind
+        source: ${NEXPRINT_INBOX:?Set NEXPRINT_INBOX to an existing absolute download folder}
+        target: /nexprint-inbox
+        read_only: true
+        bind:
+          create_host_path: false

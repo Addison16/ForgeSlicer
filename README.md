@@ -2,7 +2,7 @@
 
 **ForgeSlice** is a self-hosted mobile web app for the **Creality K1 Max, K1, K1C and K1 SE running SimpleAF**. Open it on your phone, choose a model and inspect the plate. The server runs OrcaSlicer 2.5.4 and sends checked G-code to Moonraker only when you request it.
 
-[Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Test record](docs/VALIDATION.md)
+[Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
 
 ## First run on Unraid
 
@@ -27,6 +27,7 @@ This builds the app and an isolated printer simulator. The first build downloads
 | Area | Tools |
 | --- | --- |
 | Discover | Native [catalog search](docs/sources.md) across Printables, Wikimedia Commons and a curated GitHub collection. Connect Thingiverse with an app token or your own Manyfold library. Paste supported model links or import from Files. |
+| Nexprint | [Browse ELEGOO models](docs/nexprint.md) in the app or open the official site. Choose a downloaded STL, 3MF or model ZIP from your phone or an optional read-only Unraid inbox. |
 | Library | Saved originals, locally rendered thumbnails, collections, favorites, license metadata, file downloads and private notes. Six [original sample designs](samples/README.md) ship with the app. |
 | Prepare | Touch orbit and pinch, preview colors, rotate by axis, scale, fit check, plate selection, copies, automatic placement and orientation. Import [supported OrcaSlicer preset values](docs/orca.md) or save named setups. |
 | Slice | 0.4, 0.6 and 0.8 mm nozzles. PLA, PETG, ABS, ASA and TPU. Layer height, shell, infill, tree or normal supports, adhesion, raft, temperatures, ironing, flow, speed and cost. |

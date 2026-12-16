@@ -18,7 +18,7 @@ import httpx
 PAGE = 18
 MAX_FILE = 80 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
-UA = "ForgeSlice/0.1.0 (self-hosted 3D printing)"
+UA = "ForgeSlice/0.2.0 (self-hosted 3D printing)"
 PRINTABLES = "https://api.printables.com/graphql/"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
 THING = "https://api.thingiverse.com"
@@ -54,6 +54,13 @@ def providers():
             "hint": "Free models. Some downloads require verification on Printables.",
         },
         {
+            "id": "nexprint",
+            "name": "Nexprint",
+            "enabled": True,
+            "browser": True,
+            "hint": "Browse ELEGOO’s site and sign in there. Bring downloads back from Files or a connected folder.",
+        },
+        {
             "id": "commons",
             "name": "Wikimedia Commons",
             "enabled": True,
@@ -84,6 +91,8 @@ def _require(source):
     entry = next((p for p in providers() if p["id"] == source), None)
     if not entry:
         raise SourceError("Unknown model source.")
+    if entry.get("browser"):
+        raise SourceError("Open Nexprint in Discover to browse and choose your download.")
     if not entry["enabled"]:
         raise SourceError(entry["hint"])
     return entry["name"]

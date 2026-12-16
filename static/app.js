@@ -1,4 +1,5 @@
 import { mountModel, mountLayer } from './viewer.js'
+import { createNexprint, nexModel } from './nexprint.js'
 
 const $ = (s, el = document) => el.querySelector(s)
 const $$ = (s, el = document) => [...el.querySelectorAll(s)]
@@ -219,6 +220,7 @@ function login() {
     ${formBtn('Sign in', 'arrow-right')}<details><summary>Where is my key?</summary><p>Use your configured ForgeSlice password. On a new installation without a password, look for the first sign-in key in your container log or /data/access-key.</p></details></form>`
 }
 function clean() {
+  nex.unmount()
   viewer?.dispose()
   viewer = null
   layerView?.dispose()
@@ -288,6 +290,10 @@ function cards(items, type) {
     .join('')
 }
 function discover() {
+  if (routeId === 'nexprint') {
+    nex.mount(db.nexprint_inbox)
+    return
+  }
   page.innerHTML =
     title('Discover', uploadBtn('Import', 'subtle compact')) +
     `<form class="searchbar" id="search">${i('search', 22)}<input type="search" name="term" value="${esc(query)}" placeholder="Search models or paste a link" aria-label="Search models or paste a link"><button aria-label="Search" type="submit">${i('arrow-right')}</button></form><div id="sources" class="rail"></div><div id="results"></div>`
@@ -301,7 +307,7 @@ function sourcesBar() {
       btn(
         'source',
         esc(s.name),
-        s.enabled ? (s.id === 'all' ? 'globe' : '') : 'lock-keyhole',
+        s.browser ? 'arrow-up-right' : s.enabled ? (s.id === 'all' ? 'globe' : '') : 'lock-keyhole',
         'chip' + (source === s.id ? ' selected' : ''),
         s.id,
       ),
@@ -329,6 +335,11 @@ async function doSearch(force = true) {
     return
   }
   if (/^https?:\/\//i.test(query)) {
+    if (nexModel(query)) {
+      nex.open(query)
+      query = ''
+      return
+    }
     homePicks()
     const url = query
     query = ''
@@ -349,7 +360,7 @@ async function doSearch(force = true) {
     return
   }
   entries = []
-  const list = db.providers.filter((p) => p.enabled && (source === 'all' || source === p.id))
+  const list = db.providers.filter((p) => p.enabled && !p.browser && (source === 'all' || source === p.id))
   const results = {},
     messages = {}
   const local =
@@ -378,6 +389,7 @@ async function doSearch(force = true) {
         : ''
     }
     ${!remaining && !local.length && !entries.length ? empty('search', 'No matching models', 'Try a shorter search or another source.') : ''}
+    ${source === 'all' ? btn('nex-search', 'Search Nexprint for “' + esc(query) + '”', 'arrow-up-right', 'nex-more') : ''}
     <div class="grid">${cards(local, 'sample') + cards(entries, 'remote')}</div>${errors}
     <div class="row center pager">${searchPage > 1 ? btn('prev', 'Previous', 'chevron-left') : ''}${entries.length ? btn('next', 'Next page', 'chevron-right', 'reverse') : ''}</div>`
     if (!remaining) savedSearch = { key, html: area.innerHTML, results: [...entries] }
@@ -1151,7 +1163,7 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.1.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.2.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
@@ -1169,7 +1181,18 @@ function confirmDelete(kind, id, noun, more = '') {
     'danger',
   )
 }
+const nex = createNexprint({
+  page, modal, api, esc, i, btn, ib, size, date, note, sheet, report, navTo,
+  imported: (m, prepare) => {
+    if (!db) return
+    db.models.unshift(m)
+    if (prepare) startDraft(m)
+    else toast('Added to Library')
+  },
+})
 const actions = {
+  ...nex.actions,
+  'nex-search': () => nex.open(query),
   usage: usageForm,
   spool: setSpool,
   'choose-spool': chooseSpool,
@@ -1194,6 +1217,7 @@ const actions = {
   profile: () => $('#profile').click(),
   source: (v) => {
     const s = find('providers', v)
+    if (s?.browser) return nex.open($('#search input').value.trim())
     if (s && !s.enabled) {
       sheet(s.name, note(esc(s.hint)) + btn('settings', 'Open settings', 'settings', 'wide'))
       return
@@ -1354,6 +1378,7 @@ const actions = {
   'full-cam': () => $('#feed').classList.toggle('full'),
   logout: async () => {
     await api('logout', {})
+    nex.forget()
     saveLS('draft', null)
     draft = null
     selected = ''
@@ -1393,6 +1418,9 @@ document.addEventListener('submit', (e) => {
         searchPage = 1
         document.activeElement?.blur()
         await doSearch()
+        break
+      case 'nex-search':
+        nex.search(body.term.trim())
         break
       case 'edit-model':
         await api('models/' + form.dataset.id, body, 'PATCH')

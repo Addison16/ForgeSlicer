@@ -76,6 +76,7 @@ Choose either the direct container or Compose for a given data directory. Keep o
 | `FORGESLICE_PASSWORD` | Optional secret at least 12 characters long. Leave empty for a randomly generated key persisted in `/data/access-key`. |
 | `FORGESLICE_VOLUME` | Compose volume name `forge-data` or a dedicated absolute directory. |
 | `FORWARDED_ALLOW_IPS` | Specific trusted reverse proxy addresses for Uvicorn. Defaults to loopback. |
+| `NEXPRINT_INBOX` | Optional host folder with [the read-only Nexprint Compose override](nexprint.md#optional-unraid-inbox). |
 | `THINGIVERSE_TOKEN` | Optional Thingiverse application token. |
 | `MANYFOLD_URL` | Optional base URL of your local Manyfold server reachable from inside Docker. |
 | `MANYFOLD_TOKEN` | Read token for Manyfold. Alternatively set `MANYFOLD_CLIENT_ID` and `MANYFOLD_CLIENT_SECRET`. |

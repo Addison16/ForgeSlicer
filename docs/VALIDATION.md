@@ -1,8 +1,16 @@
-# ForgeSlice 0.1.0 test record
+# ForgeSlice 0.2.0 verification
 
-This is a software test record for the initial build. A physical printer, the final Docker image and a real iPhone still need commissioning.
+The Nexprint update passed 98 automated tests and two additional sample checks with OrcaSlicer 2.5.4 and Chromium. Four mobile tests also passed in a separate WebKit run.
 
-## Completed
+- An actual public Nexprint search for `K1 Max` verified the search URL and model link pattern. Browser integration tests used an isolated external-page fixture. No live ELEGOO account, download grant or physical iPhone was involved.
+- A mobile test selected one STL from a ZIP and generated 100 layers with OrcaSlicer. Tests also covered a 3MF containing pre-sliced instructions, unsupported entries, model source links, the read-only inbox and stale downloads.
+- The optional [Nexprint inbox](nexprint.md) configuration passed Compose validation. Check real permissions on your own share. Confirm sign-in and a permitted download in your browser before relying on the integrated catalog.
+
+## Original 0.1.0 test record
+
+The [original GitHub check](https://github.com/Addison16/ForgeSlicer/actions/runs/49775473156) subsequently built and started both Docker services successfully.
+
+### Completed
 
 | Check | Result |
 | --- | --- |

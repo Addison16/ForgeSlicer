@@ -18,12 +18,12 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import mesh, monitor, orca, sources, spools, thumbnails
+from . import mesh, monitor, nexprint, orca, sources, spools, thumbnails
 from .printer import Printer, validate_config
 from .store import DATA, JOBS, MODELS, PROFILES, ROOT, get, init, put, records, remove
 
@@ -215,7 +215,7 @@ async def guard(request: Request, call_next):
                 )
             limit = (
                 MAX + 1024**2
-                if path == "/api/upload"
+                if path in ("/api/upload", "/api/nexprint/upload")
                 else 12 * 1024**2
                 if path == "/api/profiles"
                 else 65536
@@ -239,6 +239,7 @@ async def guard(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' https: blob: data:; "
+        "frame-src https://www.nexprint.com https://nexprint.com; "
         "style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     )
     return response
@@ -310,6 +311,7 @@ def state():
         "profiles": orca.list_profiles(PROFILES),
         "samples": samples,
         "providers": sources.providers(),
+        "nexprint_inbox": nexprint.configured(),
         "presets": records("presets"),
         "printers": [public_printer(p) for p in records("printers")],
         "models": records("models"),
@@ -374,18 +376,61 @@ async def save_model(path, name, info):
         )
 
 
-@app.post("/api/upload")
-async def upload(file: UploadFile):
+async def stage_upload(file: UploadFile, path: Path):
     name = file.filename or "unknown"
     if not file.size or file.size > MAX:
-        raise ValueError("Choose an STL or 3MF up to 80 MB.")
+        raise ValueError("Choose a nonempty file up to 80 MB.")
+    with path.open("wb") as out:
+        while chunk := await file.read(1024 * 1024):
+            out.write(chunk)
+    return name
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile):
     with tempfile.TemporaryDirectory(dir=DATA) as d:
         path = Path(d) / "upload"
-        with path.open("wb") as out:
-            while chunk := await file.read(1024 * 1024):
-                out.write(chunk)
+        name = await stage_upload(file, path)
         return await save_model(
             path, name, {"title": Path(name).stem[:128], "provider": "local", "image": ""}
+        )
+
+
+@app.get("/api/nexprint/inbox")
+def nexprint_inbox():
+    return nexprint.inbox()
+
+
+@app.post("/api/nexprint/upload")
+async def nexprint_upload(
+    file: UploadFile | None = None,
+    inbox_id: str = Form("", max_length=64),
+    source_url: str = Form("", max_length=2048),
+    part: str = Form("", max_length=4),
+):
+    url = nexprint.model_link(source_url)
+    if bool(file) == bool(inbox_id):
+        raise ValueError("Select one file from your phone or the inbox.")
+    with tempfile.TemporaryDirectory(dir=DATA) as d:
+        path = Path(d) / "download"
+        if file is not None:
+            name = await stage_upload(file, path)
+        else:
+            name = await asyncio.to_thread(nexprint.inbox, inbox_id, path)
+        async with model_slots:
+            model, choice = await asyncio.to_thread(nexprint.select, path, name, part)
+        if model is None:
+            return {"parts": choice}
+        return await save_model(
+            model,
+            choice,
+            {
+                "title": Path(choice).stem[:128],
+                "provider": "nexprint",
+                "category": "Nexprint",
+                "url": url,
+                "image": "",
+            },
         )
 
 

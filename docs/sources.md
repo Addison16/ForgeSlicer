@@ -7,6 +7,7 @@ Open a result to see the original page, reported license and file options. Pick 
 | Source | Search and imports | Setup |
 | --- | --- | --- |
 | [Printables](https://www.printables.com/) | Public model search, thumbnails, free model details and files. A direct download depends on whether Printables grants its normal temporary file link. The site's GraphQL interface is unofficial and can change. | No key. Site verification may require downloading in a browser. |
+| [Nexprint](https://www.nexprint.com/en/models) | User-operated browser. Use the Nexprint tab or paste a model link. Sign in on the official site and import your selected download. | [Phone and inbox setup](nexprint.md). No ELEGOO credentials on the server. |
 | [Wikimedia Commons](https://commons.wikimedia.org/) | Searches 3D files and selects STL results. Opens individual `File:…stl` and `?curid=…` links. Attribution and license are fetched when opening a model. | No key. Full-text search may report a busy server. Use the file link or retry later. |
 | GitHub | A curated inventory of [K1 hardware mods](https://github.com/D3vil-Design/K1-Hardware-Mods), [NASA 3D resources](https://github.com/nasa/NASA-3D-Resources) and [Voron 2](https://github.com/VoronDesign/Voron-2). Try `K1 Max`, `Apollo 11` or `Wago`. | No key. Inventories are cached for one hour. An unavailable repository can be absent from results. |
 | [Thingiverse](https://www.thingiverse.com/developers) | Native search, model pages, files and authorized downloads. | Set `THINGIVERSE_TOKEN` to an app token from the developer portal. Access and rate limits depend on your account. |
@@ -25,7 +26,7 @@ An optional `FORGESLICE_CATALOG_PROXY` supplied to the container accepts a trust
 ## What the server accepts
 
 - A model page is parsed into a provider and an ID. The server never fetches arbitrary pasted URLs. GitHub links match paths in the curated catalog and resolve to its indexed version. Inspect the original commit link if the revision matters.
-- Only file IDs listed on that model are accepted. The catalog caps the list at 500 supported files per model. The size limit is 80 MiB. ZIP archives, G-code and unknown data formats are excluded.
+- Only file IDs listed on that model are accepted. The catalog caps the list at 500 supported files per model. The size limit is 80 MiB. Remote adapters exclude ZIP archives, G-code and unknown data formats. [Nexprint](nexprint.md) separately accepts user-selected model ZIPs.
 - Public downloads use HTTPS with explicit per-site host lists. External redirects drop authorization. Manyfold must serve downloads directly. A blocked host, changed API, rate limit, expired grant or interactive challenge can require manual import.
 - The GitHub index pins each file to a commit and verifies the downloaded bytes against GitHub's blob ID. Files are staged in a temporary directory before validation by the mesh importer.
 - For a repeatable local check, run `python3 -m unittest discover -s tests -p test_sources.py -v`. The suite uses offline HTTP fixtures, including provider errors, failed authentication redirects, file limits and integrity mismatches. Live checks require network access and accounts for the restricted sources.

@@ -1,5 +1,6 @@
 """Phone-sized Chromium to real OrcaSlicer to a local Moonraker simulator."""
 
+import io
 import os
 import socket
 import subprocess
@@ -9,6 +10,7 @@ import time
 import unittest
 from pathlib import Path
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 from app import orca
 
@@ -65,6 +67,8 @@ class Mobile(unittest.TestCase):
         allowed = ("PATH", "ORCA_BIN", "HOME", "LD_LIBRARY_PATH", "TMPDIR", "LANG", "PYTHONPATH")
         self.env = {k: os.environ[k] for k in allowed if k in os.environ}
         self.env.update(FORGESLICE_DATA=folder, FORGESLICE_PASSWORD="local-forge-test")
+        if self._testMethodName == "test_nexprint_inbox":
+            self.env["NEXPRINT_INBOX"] = self.enterContext(tempfile.TemporaryDirectory())
         app_port = local_port()
         self.url = self.start(app_port, "/health", "uvicorn", "app.main:app", "--port", str(app_port))
         self.p = p = browser.new_page(
@@ -127,6 +131,89 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector("[data-v=pause]", state="hidden")
         self.assertFalse(self.errors)
 
+    def test_nexprint_browser_and_zip_slice(self):
+        """Use the actual app around a stand-in for ELEGOO's cross-origin page."""
+        p = self.p
+        sites = []
+
+        def catalog(r):
+            sites.append(r.request.url)
+            r.fulfill(content_type="text/html", body="<h1>Model catalog fixture</h1>")
+
+        p.route("https://www.nexprint.com/**", catalog)
+        p.route("**/api/search?**", lambda r: r.fulfill(json=[]))
+        p.fill("#search input", "K1 Max")
+        p.click("#search [type=submit]")
+        p.wait_for_selector('[data-action="nex-search"]')
+        self.assertFalse(sites)
+        self.act("nex-search")
+        p.frame_locator("#nex-frame").get_by_text("Model catalog fixture").wait_for()
+        self.assertEqual(sites[0], "https://www.nexprint.com/en/search/works?keyword=K1+Max")
+        self.assertEqual(p.locator("#nex-out").get_attribute("href"), sites[0])
+        self.assertFalse(p.locator('[data-action="nex-inbox"]').count())
+        for w, h in ((320, 640), (390, 844), (844, 390), (1024, 768)):
+            p.set_viewport_size(dict(width=w, height=h))
+            self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), w)
+            bounds = p.locator('[data-action="nex-files"]').bounding_box()
+            self.assertLessEqual(bounds["y"] + bounds["height"], h + 1)
+        p.set_viewport_size(dict(width=390, height=844))
+        p.fill("#nex-term", "https://nexprint.com.evil.test/models/G123")
+        p.click("#nex-search button")
+        p.get_by_text("Use a Nexprint model link", exact=False).wait_for()
+        self.assertEqual(len(sites), 1)
+        self.act("discover")
+        p.fill("#search input", "https://nexprint.com/en/models/G6809973?junk=1")
+        p.click("#search button")
+        p.wait_for_selector("#nex-frame")
+        self.assertEqual(
+            p.locator("#nex-out").get_attribute("href"), "https://www.nexprint.com/en/models/G6809973"
+        )
+        self.act("nex-files")
+        self.assertEqual(p.input_value("#nex-reference"), "https://www.nexprint.com/en/models/G6809973")
+        with p.expect_file_chooser() as picker:
+            self.act("nex-browse")
+        bundle = io.BytesIO()
+        with ZipFile(bundle, "w") as archive:
+            archive.writestr("small/cube.stl", (ROOT / "samples/axis.stl").read_bytes())
+            archive.writestr("comb.stl", (ROOT / "samples/comb.stl").read_bytes())
+            archive.writestr("raw.gcode", "G28")
+        picker.value.set_files(
+            dict(name="parts.zip", mimeType="application/zip", buffer=bundle.getvalue())
+        )
+        p.wait_for_selector('[data-action="nex-part"]')
+        self.assertEqual(p.locator('[data-action="nex-part"]').count(), 2)
+        self.act("nex-part", "0")
+        p.wait_for_selector("#fitmsg.good")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        self.assertEqual(p.locator("#slider").get_attribute("max"), "100")
+        p.click('nav a[href="#library"]')
+        self.act("filter", "category:Nexprint")
+        self.act("local")
+        self.assertEqual(
+            p.locator("dialog a.link").get_attribute("href"),
+            "https://www.nexprint.com/en/models/G6809973",
+        )
+        self.assertFalse(self.errors)
+
+    def test_nexprint_inbox(self):
+        p = self.p
+        p.route(
+            "https://www.nexprint.com/**", lambda r: r.fulfill(content_type="text/html", body="Catalog")
+        )
+        self.act("source", "nexprint")
+        p.wait_for_selector("#nex-frame")
+        inbox = Path(self.env["NEXPRINT_INBOX"])
+        f = inbox / "Inbox example.stl"
+        f.write_bytes((ROOT / "samples/axis.stl").read_bytes())
+        os.utime(f, (1, 1))
+        self.act("nex-inbox")
+        self.act("nex-refresh")
+        p.locator("#nex-items button").filter(has_text="Inbox example.stl").click()
+        p.wait_for_selector("#fitmsg.good")
+        self.assertTrue(f.exists())
+        self.assertFalse(self.errors)
+
     def test_library_and_layout(self):
         p = self.p
         for width in [320, 375, 430, 768, 1024, 1420]:
@@ -141,6 +228,7 @@ class Mobile(unittest.TestCase):
         p.click('nav a[href="#library"]')
         p.wait_for_selector(".tile")
         self.act("favorite")
+        p.wait_for_selector(".tile .loved")
         p.reload()
         self.act("filter", "favorites")
         p.wait_for_selector(".tile")

@@ -1651,3 +1651,142 @@ details.annotation p {
     top: 46px;
   }
 }
+
+/* The catalog keeps its own scrolling surface and site controls. */
+body:has(.nex-view) {
+  overflow: hidden;
+}
+body:has(.nex-view) header,
+body:has(.nex-view) nav {
+  display: none;
+}
+main:has(.nex-view) {
+  padding: 0;
+  max-width: 1580px;
+}
+.nex-view {
+  height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) var(--safe)
+    env(safe-area-inset-left, 0px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+}
+.nex-head,
+.nex-view .searchbar,
+.nex-bottom {
+  margin-inline: clamp(10px, 3vw, 20px);
+}
+.nex-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 9px;
+}
+.nex-head h1 {
+  flex: 1;
+  font-size: 20px;
+  line-height: 1.05;
+}
+.nex-head small {
+  margin-top: 4px;
+  font-size: 10px;
+  letter-spacing: 0.115em;
+  color: var(--orange);
+}
+.nex-head .button {
+  padding-inline: 11px;
+  gap: 4px;
+}
+.nex-view .searchbar {
+  min-height: 46px;
+  height: 46px;
+}
+#nex-frame {
+  background: #fff;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  border: none;
+  color-scheme: light;
+}
+.nex-bottom {
+  padding-bottom: 9px;
+}
+#nex-count,
+#nex-count button {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  width: 100%;
+  text-align: center;
+  font-size: 12px;
+}
+#nex-count {
+  color: var(--sub);
+  padding-bottom: 7px;
+}
+#nex-count button {
+  min-height: 32px;
+}
+#nex-count button .ic {
+  margin-right: 6px;
+}
+.nex-more {
+  width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--orange);
+  margin-bottom: 16px;
+}
+#nex-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#nex-items {
+  margin-top: 12px;
+}
+@media (max-width: 355px) {
+  .nex-head {
+    gap: 4px;
+  }
+  .nex-head h1 {
+    font-size: 17px;
+  }
+  .nex-head .button {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  #nex-count {
+    font-size: 11px;
+  }
+}
+@media (max-height: 480px) and (orientation: landscape) {
+  .nex-view {
+    display: grid;
+    grid-template: 56px 1fr 64px / minmax(290px, 1fr) 1fr;
+    gap: 0;
+  }
+  .nex-view .searchbar {
+    margin-block: 6px;
+  }
+  #nex-frame,
+  .nex-bottom {
+    grid-column: span 2;
+  }
+  .nex-bottom {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-top: 5px;
+  }
+  .nex-bottom .row {
+    min-width: 48%;
+  }
+  #nex-count {
+    padding: 0;
+  }
+}
