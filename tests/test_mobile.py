@@ -99,10 +99,27 @@ class Mobile(unittest.TestCase):
         self.act("update-setting", "daily")
         p.wait_for_selector('[data-v="daily"][aria-pressed=true]')
         self.assertTrue(p.locator('[data-v="auto"]').is_disabled())
+        # Delay the real save response until after the user has switched panels.
+        p.evaluate("""() => {
+          const original = window.fetch.bind(window)
+          window.fetch = async (...args) => {
+            const response = await original(...args)
+            if (args[0] === '/api/updates/off')
+              await new Promise(resolve => {
+                window.releasePolicy = resolve
+                document.documentElement.dataset.policy = 'pending'
+              })
+            return response
+          }
+        }""")
         self.act("update-setting", "off")
+        p.wait_for_selector("html[data-policy=pending]", state="attached")
         self.act("close")
         self.act("studio")
         p.wait_for_selector(".setup-line")
+        p.evaluate("() => window.releasePolicy()")
+        p.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        self.assertTrue(p.locator(".setup-line").is_visible())
         self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
         self.act("close")
         self.act("addons")

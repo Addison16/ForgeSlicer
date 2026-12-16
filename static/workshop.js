@@ -68,6 +68,14 @@ export function workshop(ui) {
     screen = null
     client?.disconnect()
   }
+  // A completed request may refresh its own sheet, never a different or dismissed one.
+  let viewRequest = 0
+  function captureView() {
+    const gen = cycle,
+      head = $('#sheet[open] .sheethead'),
+      request = ++viewRequest
+    return () => gen === cycle && request === viewRequest && head === $('#sheet[open] .sheethead')
+  }
   function updates(u) {
     current().updates = u
     const info = u.error
@@ -135,18 +143,28 @@ export function workshop(ui) {
     )
   }
   async function change(id) {
-    updates(await (id ? api('updates/' + id, {}) : api('updates')))
+    clearInterval(timer)
+    const active = captureView()
+    const state = await (id ? api('updates/' + id, {}) : api('updates'))
+    if (!active()) return
+    updates(state)
     if ($('#systems')) $('#systems').innerHTML = summary()
     const pos = location.hash
-    clearInterval(timer)
     timer = setInterval(async () => {
       if (!$('#sheet[open] .version-card') || location.hash !== pos) {
         clearInterval(timer)
         return
       }
       try {
+        const card = $('#sheet[open] .version-card'),
+          request = viewRequest
         const u = await api('updates')
-        if ($('#sheet[open] .version-card') && JSON.stringify(current().updates) !== JSON.stringify(u)) {
+        if (
+          request === viewRequest &&
+          card.isConnected &&
+          $('#sheet[open] .version-card') === card &&
+          JSON.stringify(current().updates) !== JSON.stringify(u)
+        ) {
           const top = $('#sheet').scrollTop
           updates(u)
           $('#sheet').scrollTop = top
@@ -194,7 +212,10 @@ export function workshop(ui) {
     )
   }
   async function review(entry) {
-    pending = await api('addons/preview', entry)
+    const active = captureView()
+    const preview = await api('addons/preview', entry)
+    if (!active()) return
+    pending = preview
     sheet(
       'Review add-on',
       '<h3>' +
@@ -245,7 +266,9 @@ export function workshop(ui) {
     )
   }
   async function exchange() {
+    const active = captureView()
     const files = await api('studio/files')
+    if (!active()) return
     sheet(
       'Exchange models',
       '<p>Files are copied through <b>/exchange</b>. Wait a few seconds after saving, then refresh. Only import models you trust.</p>' +
@@ -346,15 +369,19 @@ export function workshop(ui) {
       addons,
       'review-addon': (id) => review(current().catalog[id]),
       'install-addon': async () => {
+        const active = captureView()
         await api('addons', pending)
         await refresh()
+        if (!active()) return
         settings()
         addons()
         toast('Installed for use in Prepare')
       },
       'remove-addon': async (id) => {
+        const active = captureView()
         await api('addons/' + id, undefined, 'DELETE')
         await refresh()
+        if (!active()) return
         settings()
         addons()
       },
@@ -378,7 +405,11 @@ export function workshop(ui) {
           toast('Applied to this plate')
         })
       },
-      studio: async () => studioHelp((await api('updates')).studio),
+      studio: async () => {
+        const active = captureView()
+        const info = await api('updates')
+        if (active()) studioHelp(info.studio)
+      },
       'connect-studio': () => {
         close()
         navTo('desktop')
@@ -398,7 +429,12 @@ export function workshop(ui) {
         toast('Copied to /exchange/' + result.name)
       },
       'studio-import': async (id) => {
+        const active = captureView()
         const m = await api('studio/import/' + id, {})
+        if (!active()) {
+          await refresh()
+          return
+        }
         close()
         imported(m)
       },
