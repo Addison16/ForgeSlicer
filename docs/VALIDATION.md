@@ -1,6 +1,6 @@
 # ForgeSlice 0.3.0 verification
 
-The local 0.3.0 suite passed 108 tests and two sample checks on Linux with Chromium and OrcaSlicer 2.5.4.
+The local 0.3.0 suite passed 108 tests and two sample checks on Linux with Chromium and OrcaSlicer 2.5.4. All five phone tests also passed in WebKit 26.5. A separate WebKit check used a synthetic remote screen at 320, 390 and 844 pixels to verify the controls, zoom and disconnect.
 
 - The phone workflow installed a mobile add-on, confirmed its changes and sliced the sample using the edited settings. The API checks cover authenticated desktop access, exchange file handling, add-on validation, version comparisons, and busy or offline printers.
 - Host script tests use a Docker command fixture to exercise a newer version, a changed release, a failed build, a cancelled request, an unhealthy candidate and rollback. No live future release was available for these scenarios.

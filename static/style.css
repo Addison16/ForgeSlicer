@@ -1802,9 +1802,9 @@ main:has(.nex-view) {
 .version-card small:first-child {color:var(--orange);letter-spacing:1.5px}
 body.desktop {overflow:hidden}
 body.desktop header,body.desktop nav:not(:empty) {display:none}
-.studio-screen {position:fixed;inset:0;z-index:50;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--bg);height:100dvh;padding:env(safe-area-inset-top) env(safe-area-inset-right) var(--safe) env(safe-area-inset-left)}
+.studio-screen {position:fixed;inset:0;z-index:50;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;background:var(--bg);height:100dvh;padding:env(safe-area-inset-top) env(safe-area-inset-right) var(--safe) env(safe-area-inset-left)}
 .studio-bar {display:flex;align-items:center;padding:5px;gap:5px;font-size:14px;font-weight:700}
-.studio-bar button {flex:none;padding:0 9px;min-height:44px}
+.studio-bar button {flex:none;padding:0 9px;min-height:44px;min-width:44px}
 .studio-bar input {height:44px;min-width:0;flex:1;padding:8px}
 #desktop-view {overflow:hidden;min-width:0;touch-action:none}
 #desktop-view canvas {max-width:none}

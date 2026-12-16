@@ -35,6 +35,10 @@ with sync_playwright() as pw:
     }""",
         timeout=30000,
     )
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.wait_for_function("""() => [...document.querySelectorAll('.studio-bar')].every(
+        bar => bar.getBoundingClientRect().right <= window.innerWidth && bar.scrollWidth <= bar.clientWidth
+    )""")
     page.click("[data-action=zoom]")
     page.set_viewport_size({"width": 844, "height": 390})
     page.click("[data-action=zoom]")
