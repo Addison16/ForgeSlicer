@@ -2,15 +2,18 @@
 
 import asyncio
 import contextlib
+import hashlib
+import os
 import re
 import shutil
+import stat
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import nexprint, store
+from . import nexprint, plugins, store
 
 WIRE = Path("/wire")
 EXCHANGE = Path("/exchange")
@@ -96,23 +99,40 @@ async def connect(ws: WebSocket, session, maintenance):
         store.remove("updates", "desktop")
 
 
-def export_file(source, filename, plugin=False):
+def export_file(source, filename, plugin=False, expected=None):
     require_ready()
     if plugin:
-        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,155}\.(py|whl)", filename):
-            raise ValueError("Choose an Orca plugin with a simple .py or .whl filename.")
-        if not 0 < source.stat().st_size <= 32 * 1024**2:
-            raise ValueError("Choose a plugin up to 32 MB.")
+        if not expected or plugins.inspect(source, filename)["sha256"] != expected:
+            raise ValueError("The plug-in changed. Review the file again.")
     else:
         if source.suffix not in (".stl", ".3mf"):
             raise ValueError("Choose an STL or 3MF model.")
         filename = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(filename).stem)[:72].strip("-") or "model"
         filename += source.suffix
+    if expected and not plugin:
+        with source.open("rb") as src:
+            if hashlib.file_digest(src, "sha256").hexdigest() != expected:
+                raise ValueError("Project changed. Export a new copy.")
     # Flat shared volume. Never follow symlinks, replace a file or execute an upload.
     try:
         with (EXCHANGE / filename).open("xb") as dest, source.open("rb") as src:
             shutil.copyfileobj(src, dest)
     except FileExistsError:
+        if expected and not plugin:
+            try:
+                with os.fdopen(
+                    os.open(EXCHANGE / filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+                ) as f:
+                    st = os.fstat(f.fileno())
+                    if (
+                        stat.S_ISREG(st.st_mode)
+                        and st.st_nlink == 1
+                        and st.st_size == source.stat().st_size
+                        and hashlib.file_digest(f, "sha256").hexdigest() == expected
+                    ):
+                        return {"name": filename}
+            except OSError:
+                pass
         raise ValueError(
             "Already in /exchange. Rename or remove that file in Orca before copying again."
         ) from None
@@ -124,3 +144,23 @@ def export_file(source, filename, plugin=False):
 def files(key="", target=None):
     require_ready()
     return nexprint.inbox(key, target, folder=EXCHANGE, extensions=nexprint.MODELS)
+
+
+def inventory():
+    require_ready()
+    return nexprint.inbox(folder=EXCHANGE, extensions=(*nexprint.MODELS, ".py", ".whl"))
+
+
+def discard(key):
+    entry = next((item for item in inventory() if item["id"] == key), None)
+    if not entry:
+        raise ValueError("File changed or removed. Refresh the exchange.")
+    path = EXCHANGE / entry["name"]
+    try:
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or nexprint._key(path.name, st) != key:
+            raise ValueError("File changed. Refresh the exchange.")
+        path.unlink()
+    except OSError:
+        raise ValueError("Cannot remove this exchange copy.") from None
+    return {"ok": True}

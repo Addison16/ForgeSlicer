@@ -245,6 +245,9 @@ def cli(args):
         if not asyncio.run(idle()):
             mark("waiting")
             return 3
+    elif op == "release":
+        save("lease", until=0)
+        save("work", phase="idle", message="Workshop restarted. Check the host for backup results.")
     elif op == "pause-auto":
         save("preferences", daily=get("preferences").get("daily", False), auto=False)
     elif op == "reserve":

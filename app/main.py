@@ -23,7 +23,19 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import extensions, mesh, monitor, nexprint, orca, sources, spools, studio, thumbnails, updates
+from . import (
+    extensions,
+    mesh,
+    monitor,
+    nexprint,
+    orca,
+    plugins,
+    sources,
+    spools,
+    studio,
+    thumbnails,
+    updates,
+)
 from .printer import Printer, validate_config
 from .store import DATA, JOBS, MODELS, PROFILES, ROOT, get, init, put, records, remove
 
@@ -218,7 +230,8 @@ async def guard(request: Request, call_next):
                 )
             limit = (
                 MAX + 1024**2
-                if path in ("/api/upload", "/api/nexprint/upload", "/api/studio/plugin")
+                if path
+                in ("/api/upload", "/api/nexprint/upload", "/api/studio/plugin", "/api/studio/inspect")
                 else 12 * 1024**2
                 if path == "/api/profiles"
                 else 65536
@@ -341,6 +354,69 @@ def state():
     }
 
 
+@app.get("/api/system")
+def system_info():
+    info = updates.status()
+    disk = shutil.disk_usage(DATA)
+    jobs = records("jobs")
+    runtime = plugins.interpreter()
+    return {
+        "version": "0.4.0",
+        "orca": info["installed"],
+        "desktop": info["studio"],
+        "connected": bool(studio.sessions),
+        "timer": info["helper"],
+        "heartbeat": updates.get("helper").get("at"),
+        "python": ".".join(map(str, runtime)) if runtime else None,
+        "policy": "auto" if info["auto"] else "daily" if info["daily"] else "manual",
+        "storage": {"total": disk.total, "free": disk.free, "used": disk.used},
+        "models": len(records("models")),
+        "queue": sum(j["state"] in ("queued", "slicing") for j in jobs),
+        "failed": sum(j["state"] == "failed" for j in jobs),
+        "projects": sum(j.get("kind") == "project" and j["state"] == "ready" for j in jobs),
+        "slices": sum(j.get("kind") != "project" and j["state"] == "ready" for j in jobs),
+        "addons": len(extensions.available()),
+        "printers": len(records("printers")),
+        "locked": info["locked"],
+    }
+
+
+@app.post("/api/system/printers")
+async def check_printers():
+    # Only previously configured printers. Never disclose credentials, addresses or filenames.
+    slots = asyncio.Semaphore(4)
+
+    async def read(config):
+        async with slots:
+            try:
+                async with asyncio.timeout(12):
+                    result = await Printer(config).status()
+                state = result.get("state")
+                if state not in {
+                    "standby",
+                    "complete",
+                    "cancelled",
+                    "printing",
+                    "paused",
+                    "busy",
+                    "startup",
+                    "error",
+                    "shutdown",
+                }:
+                    state = "offline"
+                return dict(
+                    id=config["id"],
+                    state=state,
+                    ready=bool(result.get("ready")),
+                    queue=result.get("queue", 0),
+                )
+            except Exception:
+                return dict(id=config["id"], state="offline", ready=False, queue=0)
+
+    async with locks["check-printers"]:
+        return await asyncio.gather(*(read(c) for c in records("printers")))
+
+
 @app.get("/api/updates")
 def update_status():
     return updates.status()
@@ -375,13 +451,31 @@ async def studio_screen(ws: WebSocket):
     await studio.connect(ws, session_id(ws), updates.locked)
 
 
+@app.post("/api/studio/inspect")
+async def plugin_info(file: UploadFile):
+    with tempfile.TemporaryDirectory(dir=DATA) as d:
+        path = Path(d) / "plugin"
+        name = await stage_upload(file, path)
+        return await asyncio.to_thread(plugins.inspect, path, name)
+
+
+@app.get("/api/studio/exchange")
+def exchange_files():
+    return studio.inventory()
+
+
+@app.delete("/api/studio/exchange/{key}")
+def discard_exchange(key: str):
+    return studio.discard(key)
+
+
 @app.post("/api/studio/plugin")
-async def stage_plugin(file: UploadFile):
+async def stage_plugin(file: UploadFile, sha256: str = Form("")):
     studio.require_ready()
     with tempfile.TemporaryDirectory(dir=DATA) as d:
         path = Path(d) / "plugin"
         name = await stage_upload(file, path)
-        return await asyncio.to_thread(studio.export_file, path, name, True)
+        return await asyncio.to_thread(studio.export_file, path, name, True, sha256)
 
 
 @app.post("/api/studio/export/{key}")
@@ -409,7 +503,7 @@ async def desktop_import(key: str):
                 "title": Path(name).stem[:128],
                 "provider": "local",
                 "image": "",
-                "collection": "Orca desktop",
+                "category": "Orca desktop",
             },
         )
 
@@ -654,6 +748,7 @@ def machine_id(mid):
 
 
 class Slice(Input):
+    kind: Literal["slice", "project"] = "slice"
     model: str
     machine: str
     printer: str = ""
@@ -721,11 +816,42 @@ async def delete_job(key: str):
         return {"ok": True}
 
 
-def ready_job(key):
+def ready_job(key, kind="slice"):
     job = item("jobs", key)
     if job["state"] != "ready":
-        raise ValueError("Finish slicing first.")
+        raise ValueError("Finish preparing this job first.")
+    if job.get("kind", "slice") != kind:
+        raise ValueError("Choose a sliced plate for printing or a project for 3MF export.")
     return job
+
+
+@app.get("/api/jobs/{key}/project")
+def project_download(key: str):
+    ready_job(key, "project")
+    return FileResponse(
+        JOBS / key / "project.3mf", filename=f"ForgeSlice-{key[:10]}.3mf", media_type="model/3mf"
+    )
+
+
+@app.post("/api/jobs/{key}/desktop")
+async def project_desktop(key: str):
+    async with locks["j" + key]:
+        job = ready_job(key, "project")
+        return await asyncio.to_thread(
+            studio.export_file,
+            JOBS / key / "project.3mf",
+            f"ForgeSlice-{key[:10]}.3mf",
+            expected=job["metrics"]["sha256"],
+        )
+
+
+@app.get("/api/models/{key}/controls")
+async def model_controls(key: str):
+    async with locks["m" + key]:
+        model = item("models", key)
+        if model["format"] != "3MF":
+            raise ValueError("Choose a 3MF project first.")
+        return await asyncio.to_thread(orca.project_controls, MODELS / key / model["file"])
 
 
 @app.get("/api/jobs/{key}/layer")

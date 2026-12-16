@@ -185,6 +185,26 @@ class Validation(Workdir):
 
 @unittest.skipUnless(orca.available(), "Set ORCA_BIN or run inside the ForgeSlice image")
 class RealOrca(Workdir):
+    def test_editable_orca_project(self):
+        source = self.root / "model.stl"
+        prism(source, 12, 14, 16)
+        target = self.root / "portable.3mf"
+        orca.export_project(
+            source,
+            target,
+            "k1max",
+            {"walls": 5, "filament": "PETG", "copies": 2, "infill": 22},
+            self.profiles,
+            lambda p: None,
+        )
+        self.assertEqual(orca.project_controls(target)["walls"], 5)
+        with zipfile.ZipFile(target) as z:
+            self.assertFalse(any(name.lower().endswith(".gcode") for name in z.namelist()))
+            config = json.loads(z.read("Metadata/project_settings.config"))
+            self.assertEqual(config["printer_model"], "Creality K1 Max")
+            self.assertEqual(config["filament_type"], ["PETG"])
+            self.assertEqual(config["sparse_infill_density"], "22%")
+
     def test_simpleaf_integration(self):
         stats = self.render()
         self.assertTrue(stats["grams"] > 0 and stats["time_seconds"] > 0 and stats["cost"] > 0)

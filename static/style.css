@@ -1809,3 +1809,38 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 #desktop-view {overflow:hidden;min-width:0;touch-action:none}
 #desktop-view canvas {max-width:none}
 .desk-error {margin:10vh auto;padding:16px;max-width:400px;text-align:center}
+
+/* Plate exchange and selective process import */
+.panel.continue {margin:0 0 18px}
+.continue .thumbnail {height:48px;width:48px;flex:none;border-radius:12px}
+.continue .listbtn {padding-block:10px}
+.continue .listbtn > .ic:first-child {width:48px}
+.continue .listbtn small {margin:0 0 4px}
+.choice > div,.project-cover {display:flex;align-items:center;gap:12px}
+.choice .ic,.project-cover .eyebrow {color:var(--orange)}
+.project-cover {padding:18px 14px;background:linear-gradient(105deg,#36291f,var(--surface));border:1px solid var(--line);border-radius:var(--r);gap:16px}
+.project-cover .thumbnail {width:clamp(64px,22vw,106px);aspect-ratio:1;border-radius:14px;flex:none}
+.project-cover h2 {margin-block:6px}
+.project-review {max-width:640px;margin-inline:auto}
+.project-review .button,.project-review button {font-size:14px}
+.project-review a.button {padding-inline:7px}
+.fingerprint {margin:16px 0}
+.fingerprint summary {min-height:44px;cursor:pointer}
+.fingerprint code,.file-item strong,.plug-file h3,.version-card h3 {overflow-wrap:anywhere}
+.checkchange {flex-direction:row;display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line);padding:12px 4px;margin:0}
+.checkchange input {width:22px;height:22px;accent-color:var(--orange)}
+.checkchange small,.file-item small {display:block;margin-top:5px}
+.checkchange small strong {color:var(--green)}
+.file-item .icon {flex:none}
+@media(max-width:369px){
+  .project-review .row.equal {flex-direction:column;align-items:stretch}
+  .project-cover {padding:12px 10px;gap:11px}
+  .project-cover .eyebrow {font-size:10px}
+  .project-cover h2 {font-size:18px}
+}
+.estimate .row {align-items:baseline}
+.estimate #unit-cost {color:var(--green);font-weight:700}
+.estimate #quote-total {overflow-wrap:anywhere}
+#probe-results {overflow-wrap:anywhere}
+.version-card progress {margin:12px 0}
+#price-fields label {overflow-wrap:anywhere}

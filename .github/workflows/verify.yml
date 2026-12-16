@@ -33,12 +33,27 @@ jobs:
           PY
           curl --fail http://127.0.0.1:8486/health
           python tools/desktop_check.py
+          bash tools/unraid.sh install --studio
+          bash tools/unraid.sh status
+          bash tools/unraid.sh backup "$RUNNER_TEMP"
+          test -s "$RUNNER_TEMP"/ForgeSlice-*/SHA256SUMS
+          test -s "$RUNNER_TEMP"/ForgeSlice-*/desktop.tar.gz
+          tar -tzf "$RUNNER_TEMP"/ForgeSlice-*/workshop.tar.gz data/access-key exchange/staging_test.py
+          tar -tzf "$RUNNER_TEMP"/ForgeSlice-*/desktop.tar.gz studio/ > /dev/null
           bash tools/update-orca.sh --poll
           # Exercise switching and data persistence with a disposable rollback target.
           docker tag forgeslice:local forgeslice:previous
           bash tools/update-orca.sh --rollback
           test -s docker/orca.local
           docker compose --profile simulator --profile studio down -v
+          # Only a fresh, disposable Compose project may receive this snapshot.
+          docker compose --profile studio create --no-build --pull never forgeslice studio
+          bash tools/unraid.sh restore-empty "$RUNNER_TEMP"/ForgeSlice-*
+          if bash tools/unraid.sh restore-empty "$RUNNER_TEMP"/ForgeSlice-*; then exit 1; fi
+          docker compose up -d --no-build --pull never --wait forgeslice
+          docker compose exec -T forgeslice python -m app.updates release
+          docker compose exec -T forgeslice test -s /exchange/staging_test.py
+          docker compose --profile studio down -v
       - name: Test on the runner with the same slicer
         run: |
           sudo sh docker/install-orca.sh

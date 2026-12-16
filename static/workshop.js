@@ -26,7 +26,9 @@ export function workshop(ui) {
   let screen,
     timer,
     pending,
+    projectPath = '',
     cycle = 0
+  const hub = 'https://cloud.orcaslicer.com/app/plugins/plugin-hub'
   const guide = 'https://github.com/Addison16/ForgeSlicer/blob/main/docs/updates.md'
   const menu = (action, icon, title, detail, id = '') =>
     btn(
@@ -119,7 +121,10 @@ export function workshop(ui) {
               (u.previous
                 ? btn('request-switch', 'Roll back to ' + esc(u.previous), 'rotate-ccw', 'wide', 'rollback')
                 : '')
-          : note('The host timer is offline. Enable it on Unraid for phone updates and rollback.', 'timer')) +
+          : note(
+              'The host timer is offline. For phone updates and rollback, run this in the project folder on Unraid.<pre class="setup-line">bash tools/unraid.sh timer-on</pre>',
+              'timer',
+            )) +
         '<h3 class="gap">Update policy</h3>' +
         ['off', 'daily', 'auto']
           .map((id, n) => {
@@ -250,13 +255,18 @@ export function workshop(ui) {
       (ready
         ? btn('connect-studio', 'Open desktop', 'monitor', 'wide primary')
         : note('Desktop is offline. Run this in your ForgeSlicer directory on Unraid.', 'monitor') +
-          '<pre class="setup-line">docker compose --profile studio up -d --build --wait forgeslice studio</pre>' +
+          '<pre class="setup-line">bash tools/unraid.sh install --studio</pre>' +
           btn('studio', 'Check again', 'refresh-cw', 'wide')) +
-        '<p>In OrcaSlicer, open <b>Plugins → Browse plugins</b> and sign in to OrcaCloud there. For a local .py or .whl, copy it below and choose Install local plugin from <b>/exchange</b>.</p>' +
-        (ready
-          ? btn('stage-plugin', 'Copy local plug-in', 'upload', 'wide') +
-            btn('exchange', 'Exchange models', 'folder-open', 'wide')
-          : '') +
+        '<p>Browse on your phone, then use the same OrcaCloud account in the desktop Plugins window. Choose Linux x86-64 or universal builds.</p>' +
+        '<a class="button wide" href="' +
+        hub +
+        '" target="_blank" rel="noopener noreferrer">' +
+        i('globe') +
+        'OrcaCloud Plugin Hub ' +
+        i('arrow-up-right', 16) +
+        '</a>' +
+        btn('stage-plugin', 'Check a local plug-in', 'file-up', 'wide') +
+        (ready ? btn('exchange', 'Manage exchange files', 'folder-open', 'wide') : '') +
         note(
           'Use trusted plug-ins only. They run in the desktop container with network access. Their changes do not run in the mobile slice queue.',
           'lock-keyhole',
@@ -267,22 +277,63 @@ export function workshop(ui) {
   }
   async function exchange() {
     const active = captureView()
-    const files = await api('studio/files')
+    const files = await api('studio/exchange')
     if (!active()) return
+    const item = (f) => {
+      const pkg = /\.(py|whl)$/i.test(f.name)
+      return `<div class="row divided file-item"><span class="grow"><strong>${esc(f.name)}</strong><small>${pkg ? 'Plug-in copy' : 'Model'} · ${ui.size(f.size)}</small></span>
+       ${pkg ? '' : ib('studio-import', 'download', 'Import geometry from ' + f.name, f.id)}
+       ${ib('discard-file', 'trash-2', 'Remove exchange copy of ' + f.name, f.id, 'icon danger')}</div>`
+    }
     sheet(
-      'Exchange models',
-      '<p>Files are copied through <b>/exchange</b>. Wait a few seconds after saving, then refresh. Only import models you trust.</p>' +
+      'Exchange files',
+      '<p>Use /exchange in Orca. Files appear a few seconds after saving. Import geometry with the download arrow.</p>' +
         (screen ? btn('desk-path', 'Type /exchange/ in Orca', 'folder-open', 'wide') : '') +
-        '<h3>From Orca desktop</h3>' +
-        files
-          .map((f) => menu('studio-import', 'download', f.name, 'Import geometry into Prepare', f.id))
-          .join('') +
+        (screen && projectPath ? btn('desk-file', 'Type project path', 'file-box', 'wide') : '') +
+        (files.length ? files.map(item).join('') : note('No files in the exchange yet.')) +
         btn('exchange', 'Refresh files', 'refresh-cw', 'wide') +
-        '<h3 class="gap">From ForgeSlice</h3><p>Copy a library original, then use File → Open in Orca. Check embedded project settings before using them.</p>' +
+        '<h3 class="gap">From ForgeSlice</h3><p>Copy a library original or build an editable 3MF from Prepare. Check any embedded settings before opening outside ForgeSlice.</p>' +
         (current()
           .models.map((m) => menu('studio-export', 'upload', m.title, m.original, m.id))
           .join('') || '<p>Your library is empty.</p>'),
     )
+    $('#sheet .sheethead').files = files
+  }
+  async function inspectPlugin(file) {
+    const active = captureView()
+    if (!file.size || file.size > 32 * 1024 * 1024) throw Error('Choose a nonempty .py or .whl up to 32 MB.')
+    const data = new FormData()
+    data.set('file', file)
+    const [result, status] = await Promise.all([api('studio/inspect', data), api('updates')])
+    if (!active()) return
+    sheet(
+      'Plug-in review',
+      `<div class="version-card plug-file"><small>${result.tag ? 'WHEEL · PLATFORM MATCH' : 'PYTHON SOURCE'}</small>
+        <h3>${esc(result.name)}</h3><p>${ui.size(result.size)} · Python ${esc(result.python || 'unknown')} · Linux x86-64</p>
+        ${result.tag ? '<small>' + esc(result.tag) + '</small>' : ''}</div>
+       <details class="fingerprint"><summary>SHA-256 fingerprint</summary><code>${esc(result.sha256)}</code></details>` +
+        note(
+          'Only the file format and available platform metadata were checked. No code ran. Confirm the author and review permissions in Orca.',
+          'lock-keyhole',
+        ) +
+        (status.studio
+          ? btn('confirm-plugin', 'Copy to desktop', 'upload', 'wide primary')
+          : note('Start the desktop before copying this file.')) +
+        btn('studio', 'Back to desktop settings', '', 'wide'),
+    )
+    data.set('sha256', result.sha256)
+    $('#sheet .sheethead').upload = data
+  }
+  function locationField(path) {
+    close()
+    if (!screen) return
+    const target = screen
+    screen.sendKey(0xffe3, 'ControlLeft', true)
+    screen.sendKey(108, 'KeyL')
+    screen.sendKey(0xffe3, 'ControlLeft', false)
+    setTimeout(() => {
+      if (screen === target) type(path)
+    }, 180)
   }
   function type(text) {
     if (!screen) return
@@ -324,7 +375,9 @@ export function workshop(ui) {
       rfb.scaleViewport = true
       rfb.focusOnClick = true
       rfb.addEventListener('connect', () => {
-        if (gen === cycle) $('#desk-status').textContent = 'Orca desktop'
+        if (gen !== cycle) return
+        $('#desk-status').textContent = 'Orca desktop'
+        if (projectPath) toast('Choose File → Open, then the folder button → Type project path.')
       })
       rfb.addEventListener('disconnect', disconnected)
       const field = $('#desk-type')
@@ -345,6 +398,10 @@ export function workshop(ui) {
     }
   }
   return {
+    forget() {
+      projectPath = ''
+      pending = null
+    },
     summary,
     unmount,
     desktop,
@@ -415,14 +472,42 @@ export function workshop(ui) {
         navTo('desktop')
       },
       'leave-studio': () => navTo('settings'),
-      'stage-plugin': () =>
-        chooseFile('.py,.whl', async (file) => {
-          if (file.size > 32 * 1024 * 1024) throw Error('Choose a plugin up to 32 MB.')
-          const data = new FormData()
-          data.set('file', file)
-          const result = await api('studio/plugin', data)
-          toast('Copied ' + result.name + ' to /exchange. Install it in Orca.')
-        }),
+      'stage-plugin': () => chooseFile('.py,.whl', inspectPlugin),
+      'confirm-plugin': async () => {
+        const active = captureView()
+        const result = await api('studio/plugin', $('#sheet .sheethead').upload)
+        if (!active()) return
+        sheet(
+          'Plug-in copied',
+          note(
+            'In the desktop Plugins window, choose Install local plugin and select the file below. Review its permissions before enabling.',
+          ) +
+            '<pre class="setup-line">/exchange/' +
+            esc(result.name) +
+            '</pre>' +
+            btn('connect-studio', 'Open desktop', 'monitor', 'wide primary'),
+        )
+      },
+      'visit-project': (name) => {
+        if (!/^ForgeSlice-[0-9a-f]{10}\.3mf$/.test(name)) return
+        projectPath = '/exchange/' + name
+        close()
+        navTo('desktop')
+      },
+      'discard-file': (id) => {
+        const entry = $('#sheet .sheethead').files.find((f) => f.id === id)
+        confirmAction(
+          'Remove exchange copy?',
+          entry.name + ' will be removed from /exchange. The library and installed plug-ins are unaffected.',
+          'Remove',
+          async () => {
+            const active = captureView()
+            await api('studio/exchange/' + id, undefined, 'DELETE')
+            if (active()) await exchange()
+          },
+          'danger',
+        )
+      },
       exchange,
       'studio-export': async (id) => {
         const result = await api('studio/export/' + id, {})
@@ -438,14 +523,8 @@ export function workshop(ui) {
         close()
         imported(m)
       },
-      'desk-path': () => {
-        close()
-        if (!screen) return
-        screen.sendKey(0xffe3, 'ControlLeft', true)
-        screen.sendKey(108, 'KeyL')
-        screen.sendKey(0xffe3, 'ControlLeft', false)
-        setTimeout(() => type('/exchange/'), 180)
-      },
+      'desk-path': () => locationField('/exchange/'),
+      'desk-file': () => locationField(projectPath),
       'desk-key': (id) => screen?.sendKey(+id),
       zoom: (_, b) => {
         if (!screen) return

@@ -118,15 +118,31 @@ class Api(unittest.TestCase):
             ):
                 self.fail()
             plugin = b"# plain upload only\n"
-            for name in ("example.py", "texture-1.0.0-py3-none-any.whl"):
-                self.ok(c.post("/api/studio/plugin", files={"file": (name, plugin)}))
+            for name in ("example.py", "source_any.py"):
+                self.ok(
+                    c.post(
+                        "/api/studio/plugin",
+                        files={"file": (name, plugin)},
+                        data={"sha256": hashlib.sha256(plugin).hexdigest()},
+                    )
+                )
                 self.assertEqual((studio.EXCHANGE / name).read_bytes(), plugin)
                 self.assertEqual(
-                    c.post("/api/studio/plugin", files={"file": (name, plugin)}).status_code, 400
+                    c.post(
+                        "/api/studio/plugin",
+                        files={"file": (name, plugin)},
+                        data={"sha256": hashlib.sha256(plugin).hexdigest()},
+                    ).status_code,
+                    400,
                 )
             for name in ("../illegal.py", "other.sh", "user.json", "x.py/other.py"):
                 self.assertEqual(
-                    c.post("/api/studio/plugin", files={"file": (name, plugin)}).status_code, 400
+                    c.post(
+                        "/api/studio/plugin",
+                        files={"file": (name, plugin)},
+                        data={"sha256": hashlib.sha256(plugin).hexdigest()},
+                    ).status_code,
+                    400,
                 )
             m = self.sample(c)
             copy = self.ok(c.post("/api/studio/export/" + m["id"]))["name"]
@@ -141,6 +157,145 @@ class Api(unittest.TestCase):
             self.assertEqual(imported["format"], "STL")
             self.assertNotEqual(imported["id"], m["id"])
             self.assertEqual(store.records("jobs"), [])
+
+    def test_plugin_platform_metadata_and_confirmation(self):
+        c = self.connected()
+        from app import studio
+
+        with (
+            patch.object(studio, "ready", return_value=True),
+            patch.object(studio, "EXCHANGE", self.data / "exchange"),
+            patch("app.plugins.interpreter", return_value=(3, 12)),
+        ):
+            studio.EXCHANGE.mkdir()
+
+            def wheel(tag):
+                f = io.BytesIO()
+                with ZipFile(f, "w") as z:
+                    z.writestr("demo-1.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: " + tag)
+                return {"file": ("demo-1-py3-none-any.whl", f.getvalue())}
+
+            for file in (
+                wheel("cp312-cp312-win_amd64"),
+                wheel("cp311-cp311-linux_x86_64"),
+                wheel("py3-none-macosx_11_0_arm64"),
+                {"file": ("wrong.whl", b"bad")},
+                {"file": ("name_win_x86_64.py", b"pass")},
+            ):
+                self.assertEqual(c.post("/api/studio/inspect", files=file).status_code, 400)
+            file = wheel("py3-none-any")
+            result = self.ok(c.post("/api/studio/inspect", files=file))
+            self.assertEqual(result["tag"], "py3-none-any")
+            self.assertEqual(
+                c.post("/api/studio/plugin", files=file, data={"sha256": "a" * 64}).status_code, 400
+            )
+            self.assertFalse(list(studio.EXCHANGE.iterdir()))
+            self.ok(c.post("/api/studio/plugin", files=file, data={"sha256": result["sha256"]}))
+            p = studio.EXCHANGE / result["name"]
+            os.utime(p, (1, 1))
+            entry = self.ok(c.get("/api/studio/exchange"))[0]
+            p.write_bytes(b"changed")
+            self.assertEqual(c.delete("/api/studio/exchange/" + entry["id"]).status_code, 400)
+            self.assertTrue(p.exists())
+            os.utime(p, (2, 2))
+            entry = self.ok(c.get("/api/studio/exchange"))[0]
+            self.ok(c.delete("/api/studio/exchange/" + entry["id"]))
+            self.assertFalse(p.exists())
+
+    @unittest.skipUnless(orca.available(), "Install the actual OrcaSlicer engine")
+    def test_project_export_round_trip_and_send_isolation(self):
+        from app import studio
+
+        c = self.connected()
+        printer = self.printer(c)
+        m = self.sample(c)
+        payload = {
+            "model": m["id"],
+            "kind": "project",
+            "machine": "k1max",
+            "scale": 0.75,
+            "options": {
+                "filament": "PETG",
+                "infill": 31,
+                "walls": 4,
+                "copies": 2,
+                "supports": "tree-bed",
+            },
+        }
+        row = self.ok(c.post("/api/jobs", json=payload))
+        for _ in range(200):
+            row = store.get("jobs", row["id"])
+            if row["state"] not in ("queued", "slicing"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(row["state"], "ready", row)
+        base = "/api/jobs/" + row["id"]
+        for route in ("/download", "/layer?n=0"):
+            self.assertEqual(c.get(base + route).status_code, 400)
+        self.assertEqual(
+            c.post(
+                base + "/send",
+                json={"request_id": "f" * 20, "printer": printer["id"], "revision": printer["revision"]},
+            ).status_code,
+            400,
+        )
+        self.device.upload.assert_not_called()
+        body = c.get(base + "/project").content
+        self.assertEqual(hashlib.sha256(body).hexdigest(), row["metrics"]["sha256"])
+        with ZipFile(io.BytesIO(body)) as z:
+            self.assertFalse(any(n.endswith(".gcode") for n in z.namelist()))
+            data = json.loads(z.read("Metadata/project_settings.config"))
+            self.assertEqual(data["filament_type"], ["PETG"])
+            self.assertEqual(data["sparse_infill_density"], "31%")
+            self.assertIn("START_PRINT", data["machine_start_gcode"])
+        with (
+            patch.object(studio, "ready", return_value=True),
+            patch.object(studio, "EXCHANGE", self.data / "exchange"),
+        ):
+            studio.EXCHANGE.mkdir()
+            copied = self.ok(c.post(base + "/desktop"))
+            self.assertEqual(self.ok(c.post(base + "/desktop")), copied)
+            file = studio.EXCHANGE / copied["name"]
+            self.assertEqual(file.read_bytes(), body)
+            os.utime(file, (1, 1))
+            entry = self.ok(c.get("/api/studio/files"))[0]
+            remote = self.ok(c.post("/api/studio/import/" + entry["id"]))
+            self.assertEqual(remote["category"], "Orca desktop")
+            self.assertEqual(remote["meta"]["dimensions"][2], 15)
+            controls = self.ok(c.get("/api/models/" + remote["id"] + "/controls"))
+            self.assertEqual(controls["walls"], 4)
+            self.assertEqual(controls["infill"], 31)
+            self.assertEqual(controls["supports"], "tree-bed")
+            for key in ("filament", "temp", "nozzle", "machine_start_gcode", "post_process", "copies"):
+                self.assertNotIn(key, controls)
+            self.assertEqual(len(store.records("jobs")), 1)
+
+    def test_diagnostics_privacy_and_status(self):
+        c = self.connected()
+        self.printer(c, api_key="private-key", name="Private line", url="http://printer.invalid:7125")
+        self.sample(c)
+        self.device.status.return_value = dict(
+            ready=True, state="standby", queue=0, filename="secret.3mf", other="private-key"
+        )
+        system = c.get("/api/system")
+        self.assertEqual(self.ok(system)["printers"], 1)
+        self.assertEqual(system.json()["models"], 1)
+        self.device.status.assert_not_awaited()
+        probe = c.post("/api/system/printers")
+        self.assertTrue(self.ok(probe)[0]["ready"])
+        for word in (
+            "Private line",
+            "printer.invalid",
+            "private-key",
+            "secret.3mf",
+            "axis.stl",
+            self.key,
+        ):
+            self.assertNotIn(word, system.text + probe.text)
+        self.device.status.side_effect = TimeoutError
+        self.assertEqual(self.ok(c.post("/api/system/printers"))[0]["state"], "offline")
+        self.device.upload.assert_not_called()
+        self.device.control.assert_not_called()
 
     def test_mobile_addons_only_accept_whitelisted_options(self):
         c = self.connected()

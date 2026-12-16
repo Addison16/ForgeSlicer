@@ -1,3 +1,5 @@
+import { operations } from './operations.js'
+import { plates } from './plates.js'
 import { workshop } from './workshop.js'
 import { mountModel, mountLayer } from './viewer.js'
 import { createNexprint, nexModel } from './nexprint.js'
@@ -326,7 +328,7 @@ function homePicks() {
         ['arc', 'orbit', 'comb', 'loft', 'axis'].indexOf(b.id),
     )
   $('#results').innerHTML =
-    `<button class="hero" data-action="sample" data-v="helix"><div class="pitch"><div class="eyebrow">${i('layers', 14)} FORGESLICE ORIGINAL</div><h2>Helix Planter</h2><p>Spiral flutes, one seamless print.</p><span class="herocta">View model ${i('arrow-right', 16)}</span></div><img src="/static/gallery/hero.webp" alt=""></button>
+    plateTools.recent() + `<button class="hero" data-action="sample" data-v="helix"><div class="pitch"><div class="eyebrow">${i('layers', 14)} FORGESLICE ORIGINAL</div><h2>Helix Planter</h2><p>Spiral flutes, one seamless print.</p><span class="herocta">View model ${i('arrow-right', 16)}</span></div><img src="/static/gallery/hero.webp" alt=""></button>
   <div class="headline minor"><h2>Starter collection</h2>${btn('collection', 'View all', 'chevron-right', 'link reverse')}</div>
   <div class="grid">${cards(items, 'sample')}</div>`
 }
@@ -653,12 +655,13 @@ function sliceSettings() {
   <div class="row equal">${btn('fit', 'Fit to bed', 'maximize-2')}${btn('reset-transform', 'Reset', 'rotate-ccw')}</div><p>Orca arranges the final copies and applies auto orientation during slicing. Check the layers before printing.</p>`,
     'move-3d',
   )}
+  ${plateTools.picker(m)}
   ${db.addons.some(a=>!a.disabled) ? group('Mobile add-ons',db.addons.filter(a=>!a.disabled).map(a=>btn('apply-addon',esc(a.name),'zap','wide',a.id)).join(''),'package-open') : ''}
   ${group('Profiles & saved setups', profileUI(), 'bookmark')}
   ${group('Strength & finish', optionsGrid('pattern walls top bottom seam wall_generator ironing compensation'), 'layers')}
   ${group('Support & adhesion', optionsGrid('bed_type angle brim brim_width skirt raft'), 'box')}
   ${group('Filament & speed', `<p>Use 0 for profile defaults. Verify temperatures and flow for your specific spool.</p>${optionsGrid('temp bed_temp flow max_flow speed price')}`, 'thermometer')}
-  ${m.format === '3MF' ? note('3MF geometry only. Colors, modifiers and printer scripts are excluded. This plate uses a single material.') : ''}
+  ${btn('export-project','Export editable 3MF','file-box','wide gap')}
   ${!db.slicer ? note('OrcaSlicer is missing on this server. Check ORCA_BIN.', 'triangle-alert', 'warn') : ''}`
 }
 function prepare() {
@@ -752,13 +755,19 @@ function updateSetup(open = '') {
   summary()
   saveDraft()
 }
-async function submitSlice() {
+async function submitSlice(kind = "slice") {
   const { color, ...body } = draft
-  const j = await api('jobs', body)
-  db.jobs.unshift(j)
+  const cycle = pageCycle
+  const target = db
+  const j = await api('jobs', { ...body, kind })
+  if(target!==db)return
+  db.jobs = [j,...db.jobs.filter(row=>row.id!==j.id)]
+  if(cycle!==pageCycle)return
+  close()
   navTo('review/' + j.id)
 }
 function lastTransfer(j) {
+  if (j.kind === "project" && j.state === "ready") return "3MF ready"
   const evt = j.history[0]
   if (!evt) return stateLabel(j.state)
   if (
@@ -780,12 +789,14 @@ function jobRows() {
       'Sliced plates and sent files will appear here.',
       btn('prepare', 'Prepare a model', 'layers', 'primary'),
     )
-  return db.jobs
+  const items=plateTools.filtered(db.jobs)
+  if(!items.length)return empty('search','No matching jobs','Try a different filter or search.',btn('clear-jobs','Clear filters','x'))
+  return items
     .map(
       (j) => `<button class="job" data-action="job" data-v="${j.id}">${thumb(j)}<span class="grow">
   <strong class="truncate">${esc(j.title)}</strong>
   <small>${esc(machine(j.machine).name)} · ${esc(j.options.filament || 'PLA')}</small>
-  <small>${date(j.created)}${j.metrics ? ' · ' + duration(j.metrics.time_seconds) : ''}</small>
+  <small>${date(j.created)}${j.kind === 'project' ? ' · 3MF' : j.metrics ? ' · ' + duration(j.metrics.time_seconds) : ''}</small>
   ${j.state === 'slicing' ? progress(j.progress) : ''}</span>
   <span class="pill ${j.state}">${esc(lastTransfer(j))}</span>${i('chevron-right', 16)}</button>`,
     )
@@ -793,14 +804,14 @@ function jobRows() {
 }
 function jobs() {
   page.innerHTML =
-    title('Jobs', ib('refresh', 'refresh-cw', 'Refresh jobs')) + `<div id="jobs">${jobRows()}</div>`
+    title('Jobs', ib('refresh', 'refresh-cw', 'Refresh jobs')) + (db.jobs.length?plateTools.controls():'') + `<div id="jobs">${jobRows()}</div>`
 }
 const progress = (n) =>
   `<progress aria-label="Progress" value="${Math.max(0, Math.min(n, 100))}" max="100"></progress>`
 const stat = (icon, label, val) =>
   `<div class="stat"><small>${i(icon, 15)}${label}</small><strong>${esc(val)}</strong></div>`
 function jobProgress(j) {
-  return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${j.state === 'queued' ? 'Waiting for OrcaSlicer' : 'Slicing plate · ' + j.progress + '%'}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', 'Cancel slice', 'x', '', j.id)}</div>`
+  return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${j.state === 'queued' ? 'Waiting for OrcaSlicer' : (j.kind === 'project' ? 'Building 3MF · ' : 'Slicing plate · ') + j.progress + '%'}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', j.kind === 'project'?'Cancel export':'Cancel slice', 'x', '', j.id)}</div>`
 }
 function review() {
   const j = find('jobs', routeId)
@@ -812,14 +823,18 @@ function review() {
     stats = j.metrics,
     ma = machine(j.machine)
   let html = title(j.title, ib('jobs', 'history', 'All jobs'))
-  const retry = btn('reslice', 'Edit & re-slice', 'layers', '', j.id)
+  const retry = btn('reslice', j.kind === 'project'?'Back to Prepare':'Edit & re-slice', 'layers', '', j.id)
   const del = ib('del-job', 'trash-2', 'Delete job', j.id, 'icon danger')
   if (j.state !== 'ready') {
     page.innerHTML =
       html +
       (['queued', 'slicing'].includes(j.state)
         ? `<div id="waiting">${jobProgress(j)}</div>`
-        : `<div class="panel pad"><h2>${j.state === 'failed' ? 'Slice failed' : 'Slice cancelled'}</h2><p>${esc(j.error || 'Your original model is still in the library.')}</p><div class="row">${retry + del}</div></div>`)
+        : `<div class="panel pad"><h2>${j.state === 'failed' ? 'Job failed' : 'Job cancelled'}</h2><p>${esc(j.error || 'Your original model is still in the library.')}</p><div class="row">${retry + del}</div></div>`)
+    return
+  }
+  if(j.kind==='project'){
+    page.innerHTML=html+plateTools.projectCard(j,del,retry)
     return
   }
   const e = stats.effective
@@ -839,6 +854,7 @@ function review() {
   <section class="panel pad"><div class="headline minor"><h2>Plate summary</h2><span class="pill ready">Sliced</span></div>
   ${pairs([
     ['Printer', ma.name],
+    ...(j.orca_version ? [['OrcaSlicer',j.orca_version]]:[]),
     ['Material', a.filament + ' · ' + fmt(stats.filament_mm / 1000) + ' m'],
     ['Nozzle', a.nozzle + ' mm'],
     ['Layer height', a.layer + ' mm'],
@@ -855,6 +871,7 @@ function review() {
   </section>
   ${stats.warnings.map((w) => note(esc(w), 'triangle-alert', 'warn')).join('')}
   <div class="row equal gap">${retry}<a class="button" href="/api/jobs/${j.id}/download" download>${i('download')} G-code</a>${del}</div>
+  ${btn('estimate','Plate cost & pricing','coins','wide gap',j.id)}
   <div id="spool-info"></div>
   ${j.history.length ? group('Transfer history', j.history.map((h) => pairs([[date(h.at), h.name + ' · ' + h.state]]) + (h.usage ? note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + (h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : '')) : db.spoolman && ['uploaded', 'started'].includes(h.state) ? btn('usage', 'Record usage', 'cable', 'wide', h.request_id) : '')).join(''), 'history', true) : ''}
   ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : note('Add a matching ' + ma.name + ' to send this file.')}
@@ -1150,6 +1167,7 @@ function settings() {
     `<div class="settingsgrid"><div><div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
     <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id)).join('') || btn('add-printer', 'Connect a SimpleAF printer', 'printer', 'listbtn')}</section>
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
+    <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}</section>
     <div id="systems">${studio.summary()}</div>
     <section class="panel pad"><h3>Printer, process & filament profiles</h3><p>Import JSON or a preset bundle from OrcaSlicer. Only supported values are applied. Custom G-code is excluded.</p>${btn('profile', 'Import profiles', 'upload', 'wide')}
     ${db.profiles.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}<small>${esc(p.type)} · ${p.fields.length} settings</small></span>${ib('del-profile', 'trash-2', 'Delete profile', p.id)}</div>`).join('')}
@@ -1168,7 +1186,7 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.3.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.4.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
@@ -1195,14 +1213,21 @@ const nex = createNexprint({
     else toast('Added to Library')
   },
 })
+const plateTools = plates({
+  api, $, esc, btn, i, size, note, toast, sheet, close, find, pairs, thumb, date,
+  selectedDraft:()=>draft, settings:dOptions, db:()=>db, save:()=>updateSetup(),
+  submit:submitSlice, redraw:()=>{if($('#jobs'))$('#jobs').innerHTML=jobRows()}, renderJobs:jobs,
+})
 const studio = workshop({
-  api, $, esc, i, page, btn, ib, sheet, note, close, toast, link, confirmAction, report, date, refresh, settings, navTo,
+  api, $, esc, i, page, btn, ib, sheet, note, size, close, toast, link, confirmAction, report, date, refresh, settings, navTo,
   current: () => db,
   apply: changes => { Object.assign(draft.options, changes); updateSetup('Mobile add-ons') },
   imported: m => { db.models.unshift(m); startDraft(m) },
 })
 const actions = {
+  ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast}),
   ...studio.actions,
+  ...plateTools.actions,
   ...nex.actions,
   'nex-search': () => nex.open(query),
   usage: usageForm,
@@ -1333,7 +1358,7 @@ const actions = {
     await refresh()
     render()
   },
-  'del-job': (v) => confirmDelete('jobs', v, 'slice', 'Printer-side files are unaffected.'),
+  'del-job': (v) => confirmDelete('jobs', v, 'job', 'Printer-side files are unaffected.'),
   reslice: (v) => {
     const j = find('jobs', v)
     startDraft(find('models', j.model), j)
@@ -1391,6 +1416,8 @@ const actions = {
   logout: async () => {
     await api('logout', {})
     nex.forget()
+    plateTools.reset()
+    studio.forget()
     saveLS('draft', null)
     draft = null
     selected = ''
@@ -1517,6 +1544,7 @@ async function uploadFile(el) {
 document.addEventListener('input', (e) => {
   const el = e.target
   if (el.id === 'slider') loadLayer(Number(el.value) - 1)
+  if(el.id === 'job-search') plateTools.query(el.value)
   if (el.id === 'localQ') {
     localQ = el.value
     showLibrary()

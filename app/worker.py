@@ -29,6 +29,17 @@ def run(job_id):
             bounds=tuple(machine[k] for k in ("width", "depth", "height")),
         )
         report(progress=12)
+        if job.get("kind") == "project":
+            metrics = orca.export_project(
+                stl,
+                directory / "project.3mf",
+                job["machine"],
+                job["options"],
+                PROFILES,
+                lambda p: report(progress=min(94, 12 + int(p * 0.82))),
+            )
+            report(metrics=metrics)
+            return
         metrics = orca.slice_model(
             stl,
             code,

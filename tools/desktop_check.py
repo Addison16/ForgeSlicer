@@ -22,6 +22,16 @@ with sync_playwright() as pw:
     page.click("#login button")
     page.click("[data-action=settings]")
     page.click("[data-action=studio]")
+    # This file is only a comment. Verify both sides of the shared folder.
+    with page.expect_file_chooser() as chooser:
+        page.click("[data-action=stage-plugin]")
+    chooser.value.set_files(
+        {"name": "staging_test.py", "mimeType": "text/plain", "buffer": b"# review test"}
+    )
+    page.wait_for_selector(".fingerprint")
+    page.click("[data-action=confirm-plugin]")
+    expect(page.locator(".setup-line")).to_have_text("/exchange/staging_test.py")
+    assert compose("exec", "-T", "studio", "cat", "/exchange/staging_test.py") == "# review test"
     page.click("[data-action=connect-studio]")
     expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
     page.wait_for_function(

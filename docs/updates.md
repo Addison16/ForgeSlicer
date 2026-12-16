@@ -1,28 +1,64 @@
 # OrcaSlicer, plug-ins and updates on Unraid
 
-ForgeSlice 0.3.0 has two ways to use Orca. **Prepare** uses the mobile controls and a fresh command-line process for every plate. **Orca desktop** runs the Linux desktop application in another container. They share a version and an exchange folder. Each has its own settings.
+ForgeSlice 0.4.0 has two ways to use Orca. **Prepare** uses the mobile controls and a fresh command-line process for every plate. **Orca desktop** runs the Linux desktop application in another container. They share a version and an exchange folder. Each has its own settings.
 
 | I want to | Where to go |
 | --- | --- |
 | Check the installed version or a new stable release | Settings → OrcaSlicer version → Check for updates |
 | Add a mobile slicing tool | Settings → Mobile add-ons → Explore |
 | Use a full Orca preset, OrcaCloud subscription, page or script plug-in | Settings → Orca desktop → Open desktop |
-| Copy a local Python plug-in or wheel | Settings → Orca desktop → Copy local plug-in |
-| Move a model between the two workflows | Settings → Orca desktop → Exchange models |
-| Switch the Docker image from my phone | Connect the [host timer](#connect-the-host-timer) once |
+| Copy a local Python plug-in or wheel | Settings → Orca desktop → Check a local plug-in |
+| Move a model between the two workflows | Settings → Orca desktop → Manage exchange files |
+| Switch the Docker image from my phone | Connect the [Unraid timer](#unraid-commands) once |
 
-## Upgrade an existing checkout
+## Unraid commands
 
-Run in the private ForgeSlicer project folder. Back up your data and save open work first. Wait for any active jobs to finish. Keep the existing project name, .env, Compose overrides and volume settings. If you installed from a ZIP, update the source files and omit the Git command.
+Use the Unraid terminal in your existing private ForgeSlicer checkout. Save desktop projects, close the desktop connection, wait for idle printers and jobs, and [back up existing data](docker.md) first. Keep your Compose project name, volume settings, `.env` and overrides. Update a Git checkout with `git pull --ff-only`. ZIP users should update the source files in place and skip the Git command.
 
 ```bash
-git pull --ff-only
-docker compose --profile studio up -d --build --wait --wait-timeout 240 forgeslice studio
+bash tools/unraid.sh install --studio --timer
+bash tools/unraid.sh status
 ```
 
-This starts the optional desktop alongside the phone app. For only the phone app, use `docker compose up -d --build --wait forgeslice`. To stop the desktop and keep its data, run `docker compose --profile studio stop studio`. When upgrading source files later, rebuild and restart both services together if using the desktop. The mobile version appears in Settings.
+The installer reuses your `.env`, builds with the previous service still running and checks service health before reporting success. On a failed switch it attempts to restart the former image. For upgrades from versions before 0.3, check printers manually first because those versions lack the host idle check. An offline printer can defer maintenance. Check **Settings → Workshop health → Check printers** and remove unused simulator entries.
+
+- For a fresh install include `--bind 192.168.1.50` with **your Unraid server's LAN address**. With no address the default is localhost. Read the generated key privately with `docker compose exec forgeslice cat /data/access-key`. Use the [simulator steps](../README.md#first-run-on-unraid) to test before adding a real printer.
+- `--studio` starts the optional Orca desktop. Omitting it keeps an already running desktop. Stop it with `docker compose --profile studio stop studio` after saving work.
+- `--timer` installs a persistent Unraid schedule and polls once. Use a private, root-owned checkout under `/mnt/` without spaces. Restrict access to the checkout, its parents, overrides and environment to trusted administrators. The timer runs host commands as root. Disable any separate User Scripts schedule first. If timer setup fails, the app can still run. Use `bash tools/unraid.sh timer-on` to retry or `bash tools/unraid.sh timer-off` to remove the managed schedule. No host commands run in the web process.
+- The timer polls every five minutes. **Manual checks** remains the default. Select **Settings → OrcaSlicer version → Notify me in ForgeSlice** to keep the desktop available. To allow **Update when idle**, stop the desktop first. A running desktop pauses unattended upgrades to protect unsaved work. The timer updates the Orca engine in your checked-out app. New ForgeSlice source versions still need a pull and install.
+- On other Linux hosts omit `--timer` and use the [manual schedule](#connect-the-host-timer) if desired.
+
+### Back up the workshop
+
+Choose a private directory outside the project and every mounted volume. Save open desktop files and disconnect. This example assumes the directory already exists.
+
+```bash
+bash tools/unraid.sh backup /mnt/user/private/forgeslice-backups
+```
+
+The command checks for idle printers and jobs, briefly stops running ForgeSlice services, archives the data and exchange folders and, when a desktop container exists, its home except the cache. It attempts to restart the services even if archiving fails. Check `bash tools/unraid.sh status` after any interruption. The snapshot includes the active Orca pin, `.env` as `environment` and the standard `compose.override.yaml` when present. Back up other custom Compose files and the external Nexprint inbox separately.
+
+Only use a completed snapshot with `SHA256SUMS`. It contains credentials, private projects and possibly signed-in desktop sessions. Store it encrypted in an access-controlled location. To verify, run `sha256sum -c SHA256SUMS` inside the snapshot. This checks integrity against the manifest. Keep that manifest trusted.
+
+### Restore into empty storage
+
+1. Disable the timer and keep the original volumes intact. Use a separate private host or clean installation with new, empty volumes. Before starting any services, review `environment` for host-specific addresses, paths and credentials. Restore the reviewed values to `.env` and copy `orca.local` into `docker/`. Keep the same ForgeSlice source revision when possible.
+2. Build and create the stopped services with `docker compose --profile studio build forgeslice` and `docker compose --profile studio create --no-build --pull never forgeslice studio`. Run `bash tools/unraid.sh restore-empty /absolute/path/to/your/snapshot` from the project folder. Use only your own trusted archives. The script checks checksums, requires stopped containers and empty destination folders, then extracts the data as the application user with networking disabled. It leaves the services stopped and your host configuration unchanged.
+3. If any command fails, inspect the destination before retrying. On success run `docker compose --profile studio up -d --no-build --pull never --wait --wait-timeout 240 forgeslice studio`, then `docker compose exec -T forgeslice python -m app.updates release` to clear the backed-up maintenance lock. Review the update policy and any pending requests before enabling a timer. Check your library and re-slice a sample before using a real printer.
 
 The deployment uses Linux x86-64, Docker Compose v2, one installation per host, and the image tags `forgeslice:local`, `forgeslice:candidate`, `forgeslice:prior` and `forgeslice:previous`. Leave enough Docker storage for two images, build cache, working files and backups.
+
+## Move a plate between your phone and Orca
+
+1. In **Prepare**, choose the printer, nozzle, filament, orientation and copies. Tap **Export editable 3MF → Build 3MF**. The server uses the same preparation settings as a slice. In **Jobs → 3MF projects**, choose **Save 3MF** for a download or **To desktop** to copy it into `/exchange`. A project has no printable toolpaths and cannot be sent as G-code.
+2. In Orca desktop, choose **File → Open**. In the file picker use the toolbar folder button and **Type project path** or enter the displayed filename. Review the printer, material, plate and any plug-in changes before saving under a new name.
+3. Return through **Manage exchange files** or the phone file picker. A returned plate is one assembly, including any copies already present. Leave copies at one to keep that count. ForgeSlice imports geometry by default. Tap **Compare settings** to preview supported differences, deselect any unwanted values, then **Apply selected settings**. Confirm the material and nozzle separately. Machine commands, temperatures and plug-in code are excluded. Slice and review the resulting layers before sending.
+
+## Workshop health and estimates
+
+**Settings → Workshop health** reports version, disk space, queue, desktop and timer state. **Check printers** reads configured Moonraker statuses. **Save private diagnostics** saves counts and status without model names, addresses or access keys. Review any report before sharing it.
+
+In a ready slice, choose **Plate cost & pricing**. Set the spool price in Prepare before slicing. The calculator uses Orca's total grams and estimated runtime. It rounds each charge to cents, adds labor and other costs once per plate, then divides by one minus your target margin as a fraction. A $15 plate with a 25% target margin suggests $20. Per-copy amounts are rounded averages. Taxes and shipping are excluded. **Remember rates on this phone** saves hourly rates, waste and margin locally. **Save estimate** includes the model name and internal costs.
 
 ## Desktop plug-ins
 
@@ -30,11 +66,11 @@ Use a private HTTPS address or VPN. In Nginx Proxy Manager enable **Websockets S
 
 1. Choose **Settings → Orca desktop → Open desktop**. Complete Orca's setup wizard if it appears. Rotate to landscape, tap **Zoom** to pan at native size and **Fit** to return. Tap a field in the desktop before typing in the phone's bottom input.
 2. Open **Plugins** in the Orca menu, then **Browse plugins**. Use Orca's own account UI if prompted. Cloud login, subscriptions and availability depend on OrcaCloud and the Linux build. A provider requiring a separate browser or device callback may need a normal desktop sign-in. ForgeSlice has no independent OrcaCloud login or subscription service.
-3. For a trusted local .py or .whl up to 32 MiB, tap **Copy local plug-in**. In Orca select **Install local plugin** and choose the file in `/exchange`. With Orca's file dialog open, tap the folder icon and choose **Type /exchange/ in Orca**. You can also use Ctrl+L or the location field to enter a path. The upload only copies a file. Check the author and permissions in Orca before installing it.
+3. For a trusted local .py or .whl up to 32 MiB, tap **Check a local plug-in**. Review the SHA-256 fingerprint and available platform metadata, then tap **Copy to desktop**. ForgeSlice checks wheel tags against the Linux platform and embedded Python. Plain Python files have no wheel tags. Neither check verifies trust, dependencies or runtime behavior. In Orca select **Install local plugin** and choose the file in `/exchange`. With Orca's file dialog open, tap the folder icon and choose **Type /exchange/ in Orca**. You can also use Ctrl+L or the location field to enter a path. The upload only copies a file. Check the author and permissions in Orca before installing it.
 4. Configure, enable, disable, update or remove plug-ins in Orca's own manager. Check its **Diagnostics** tab after changes. Linux wheel support, account requirements, optional libraries, CPU rendering and hardware integrations vary. Test each plug-in on a disposable model before using it for a print. The [official guide](https://www.orcaslicer.com/wiki/plugins_getting_started/) describes the interface.
-5. Use **Exchange models** to copy a library original to `/exchange`. Open it in Orca and check any embedded project settings. To come back, export an STL or 3MF into that directory, wait three seconds, tap **Refresh files**, then pick the model. Importing geometry into **Prepare** uses ForgeSlice's validated settings. Adjustments to desktop G-code, scripts and post-processing stay in the desktop workflow. Use **Prepare** to regenerate G-code for the mobile queue.
+5. Use **Manage exchange files** to copy a library original to `/exchange`. Open it in Orca and check any embedded project settings. To come back, export an STL or 3MF into that directory, wait three seconds, tap **Refresh files**, then pick the model. Importing geometry into **Prepare** uses ForgeSlice's validated settings. Adjustments to desktop G-code, scripts and post-processing stay in the desktop workflow. Use **Prepare** to regenerate G-code for the mobile queue.
 
-The desktop runs as an unprivileged user with its own home, network and temporary storage. It has outbound network access including reachable LAN services. It gets no ForgeSlice data volume, API keys, Docker socket or Nexprint mount. Plug-ins can affect other files, credentials and work inside that desktop. Only use trusted code. The desktop persists after disconnecting. Sign out in Orca if another operator will use the server. Back up the `studio-home` and `studio-files` volumes separately. Remove obsolete copies from `/exchange` in the desktop. Duplicate names are never overwritten.
+The desktop runs as an unprivileged user with its own home, network and temporary storage. It has outbound network access including reachable LAN services. It gets no ForgeSlice data volume, API keys, Docker socket or Nexprint mount. Plug-ins can affect other files, credentials and work inside that desktop. Only use trusted code. The desktop persists after disconnecting. Sign out in Orca if another operator will use the server. The [workshop backup](#back-up-the-workshop) includes desktop files when the desktop container exists. Use the trash button in **Manage exchange files** to remove obsolete copies. This leaves the installed plug-in and saved library files intact. Duplicate names are never overwritten.
 
 ## Mobile add-ons
 
@@ -54,7 +90,7 @@ Version 1 accepts only infill, pattern, walls, top, bottom, seam, supports, brim
 
 ## Connect the host timer
 
-This is optional. Version checks work without it. The host timer handles phone requests without exposing Docker control to a web process.
+This manual schedule is an alternative to `timer-on`. Use only one schedule. Version checks work without it. The host timer handles phone requests without exposing Docker control to a web process.
 
 1. Use a private project folder writable only by the trusted host administrator. The updater builds from its Dockerfile and uses the project's Compose configuration. Keep library and exchange files outside the checkout.
 2. On Unraid, add a User Scripts entry with the following body. Substitute the actual checkout directory. Use a custom schedule of `*/5 * * * *` to run it every five minutes, then run once. A Linux host can use the same command from cron. Bash, flock, Docker Compose and version-aware sort are required.

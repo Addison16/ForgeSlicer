@@ -89,6 +89,98 @@ class Mobile(unittest.TestCase):
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
 
+    def test_phone_project_handoff(self):
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 700})
+        self.act("sample", "axis")
+        self.act("open-model")
+        p.wait_for_selector("#fitmsg.good")
+        p.fill('[data-option="infill"]', "35")
+        p.locator('[data-option="infill"]').blur()
+        self.act("export-project")
+        self.act("create-project")
+        p.wait_for_selector(".project-review", timeout=45000)
+        self.assertEqual(p.locator('[data-action="transfer"]').count(), 0)
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
+        path = p.locator(".project-review a[download]").get_attribute("href")
+        f = p.request.get(self.url + path)
+        self.assertEqual(f.status, 200)
+        p.click('nav a[href="#jobs"]')
+        self.act("job-filter", "project")
+        p.fill("#job-search", "no match")
+        p.wait_for_selector('[data-action="clear-jobs"]')
+        self.act("clear-jobs")
+        p.wait_for_selector(".job")
+        p.set_input_files(
+            "#upload", {"name": "Phone plate.3mf", "mimeType": "model/3mf", "buffer": f.body()}
+        )
+        p.wait_for_selector("#fitmsg.good")
+        self.act("review-controls")
+        p.wait_for_selector('[data-change="infill"]')
+        self.act("use-controls")
+        self.assertEqual(p.locator('[data-option="infill"]').input_value(), "35")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        self.assertEqual(p.locator("#slider").get_attribute("max"), "100")
+        p.click('nav a[href="#discover"]')
+        p.wait_for_selector(".continue")
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
+        self.assertFalse(self.errors)
+
+    def test_phone_diagnostics_and_cost(self):
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 675})
+        self.act("settings")
+        self.act("system")
+        p.wait_for_selector('[data-action="system-report"]')
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
+        self.act("close")
+        p.click('nav a[href="#discover"]')
+        self.act("sample", "axis")
+        self.act("open-model")
+        p.wait_for_selector("#fitmsg.good")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        self.act("estimate")
+        self.assertEqual(
+            p.locator("#cost-lines").inner_text().split("Estimated profit")[1].strip().split()[0],
+            "$0.00",
+        )
+        p.fill('[name="labor"]', "60")
+        p.fill('[name="minutes"]', "15")
+        p.fill('[name="extras"]', "5")
+        p.fill('[name="margin"]', "50")
+        price = float(p.locator("#quote-total").inner_text().lstrip("$"))
+        self.assertGreater(price, 40)
+        self.assertLess(price, 42)
+        p.fill('[name="margin"]', "100")
+        self.assertTrue(p.locator('[data-action="save-price"]').is_disabled())
+        p.fill('[name="margin"]', "20")
+        self.act("save-rates")
+        self.act("close")
+        self.act("estimate")
+        self.assertEqual(p.locator('[name="margin"]').input_value(), "20")
+        self.assertEqual(p.locator('[name="minutes"]').input_value(), "0")
+        self.assertFalse(self.errors)
+
+    def test_phone_plugin_review(self):
+        p = self.p
+        self.act("settings")
+        self.act("studio")
+        p.wait_for_selector(".setup-line")
+        self.assertTrue(
+            p.locator('a[href="https://cloud.orcaslicer.com/app/plugins/plugin-hub"]').is_visible()
+        )
+        with p.expect_file_chooser() as chooser:
+            self.act("stage-plugin")
+        chooser.value.set_files(
+            {"name": "demo.py", "mimeType": "text/plain", "buffer": b"# sample only"}
+        )
+        p.wait_for_selector(".fingerprint")
+        self.assertIn("demo.py", p.locator(".plug-file").inner_text())
+        self.assertEqual(p.locator('[data-action="confirm-plugin"]').count(), 0)
+        self.assertFalse(self.errors)
+
     def test_settings_extensions_and_version(self):
         p = self.p
         p.set_viewport_size({"width": 320, "height": 700})

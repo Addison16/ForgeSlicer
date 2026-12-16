@@ -14,6 +14,8 @@
 
 The original file remains available in the library. Only a newly written STL reaches OrcaSlicer. Embedded G-code, printer scripts, remote resources and project presets are never executed. Detected subtractive or modifier parts, unresolved plate assignments and unsupported required extensions stop the import. Export the finished printable solids as STL to resolve these cases.
 
+For saved Orca projects, **Compare settings** is optional. Review and apply only supported process settings such as wall count, infill and supports. [Export an editable 3MF](updates.md#move-a-plate-between-your-phone-and-orca) to carry a mobile plate into Orca desktop.
+
 ## Limits and checks
 
 - 80 MiB per file, up to 1,677,719 triangles across the expanded build, 2.5 million stored vertices and 128 plate records.

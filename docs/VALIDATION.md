@@ -1,4 +1,13 @@
-# ForgeSlice 0.3.0 verification
+# ForgeSlice 0.4.0 verification
+
+The local Linux suite passed 119 checks and two additional sample checks with Chromium and OrcaSlicer 2.5.4. The eight phone tests also ran in WebKit 26.5. One repeated WebKit run timed out on the simulated Nexprint frame. A separate WebKit test exercised a simulated desktop at 320, 390 and 844 pixels.
+
+- A real Orca export preserved a two-copy PETG plate. The phone test exported and re-imported an editable 3MF, applied selected infill and sliced again. Project jobs reject printer transfers.
+- Plug-in tests covered Linux wheel metadata, incompatible targets, changed files and explicit confirmation. The checks do not install third-party code. Diagnostics and pricing tests cover redaction, saved rates, margin limits and zero-margin rounding.
+- Disposable host fixtures exercised installation, schedule registration and removal, a failed health check, a busy workshop, a failed backup and restart. The [Docker workflow](../.github/workflows/verify.yml) adds shared folder transfer, a real Orca desktop connection, backup, rollback and recovery into empty volumes.
+- Physical iPhone and K1 behavior, real Unraid scheduling, live ELEGOO downloads, signed-in OrcaCloud and individual plug-ins still need validation on the target systems. See the [installation guide](updates.md).
+
+## ForgeSlice 0.3.0 verification
 
 The local 0.3.0 suite passed 108 tests and two sample checks on Linux with Chromium and OrcaSlicer 2.5.4. All five phone tests also passed in WebKit 26.5. A separate WebKit check used a synthetic remote screen at 320, 390 and 844 pixels to verify the controls, zoom and disconnect.
 

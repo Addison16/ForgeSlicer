@@ -5,3 +5,4 @@ numpy==2.3.5
 python-multipart==0.0.32
 Pillow==13.0.0
 websockets==15.0.1
+packaging==25.0

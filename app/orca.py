@@ -650,6 +650,128 @@ def _verify_gcode(path: Path, copies: int, layers: int, hotend: str, bed: str):
         )
 
 
+def _prepare_plate(work, model, opt, settings):
+    shutil.copyfile(model, work / "model.stl")
+    for name, profile in settings.items():
+        (work / f"{name}.json").write_text(json.dumps(profile))
+    args = [
+        "--datadir",
+        "data",
+        "--outputdir",
+        ".",
+        "--load-settings",
+        "machine.json;process.json",
+        "--load-filaments",
+        "filament.json",
+        "--arrange",
+        "1",
+        "--orient",
+        "1" if opt["orientation"] == "auto" else "0",
+        "--mtcpp",
+        "3000000",
+        "--mstpp",
+        "600",
+    ]
+    if opt["orientation"] == "largest-face":
+        args.append("--ground-largest-face")
+    if opt["copies"] > 1:
+        args.extend(["--clone-objects", str(opt["copies"])])
+    return args
+
+
+def export_project(model, output, machine, options, profile_dir, progress):
+    """Write an editable project with the mobile plate geometry and selected settings."""
+    from . import mesh
+
+    if not available():
+        raise RuntimeError("OrcaSlicer is unavailable.")
+    if model.suffix.lower() != ".stl" or output.suffix.lower() != ".3mf":
+        raise ValueError("Expected a prepared STL and a 3MF destination.")
+    opt, settings = _settings(machine, options, profile_dir)
+    with tempfile.TemporaryDirectory(prefix=".slice-", dir=output.parent) as tmp:
+        work = Path(tmp).resolve()
+        args = _prepare_plate(work, model, opt, settings)
+        progress(10)
+        code = _run(work, [*args, "--export-3mf", "project.3mf"], progress)
+        project = work / "project.3mf"
+        if code or not project.is_file():
+            raise ValueError("Orca could not export the project. Check your model and placement.")
+        if not 0 < project.stat().st_size <= 80 * 1024**2:
+            raise ValueError("3MF exceeds 80 MB. Try fewer copies or a smaller model.")
+        progress(87)
+        mesh.check_archive_directory(project)
+        with zipfile.ZipFile(project) as z:
+            if any(
+                i.filename.lower().endswith((".gcode", ".bgcode", ".gcode.md5")) for i in z.infolist()
+            ):
+                raise ValueError("Unexpected toolpaths in an editable project.")
+            settings_doc = json.loads(z.read("Metadata/project_settings.config"))
+            if (
+                settings_doc.get("machine_start_gcode") != _START
+                or settings_doc.get("machine_end_gcode") != "END_PRINT"
+                or settings_doc.get("printer_model") != settings["machine"]["printer_model"]
+                or _one(settings_doc.get("filament_type")) != opt["filament"]
+            ):
+                raise ValueError("Orca did not preserve the requested printer and material settings.")
+        meta = mesh.inspect_model(project)
+        if len(meta["plates"]) != 1:
+            raise ValueError("The project needs more than one plate. Reduce the number of copies.")
+        printer = next(m for m in machines() if m["id"] == machine)
+        if any(
+            v > printer[axis] + 0.01
+            for v, axis in zip(meta["dimensions"], ("width", "depth", "height"), strict=True)
+        ):
+            raise ValueError("The arranged model exceeds the build volume. Reduce the size or copies.")
+        with project.open("rb") as fh:
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()
+        metrics = dict(
+            bytes=project.stat().st_size, sha256=digest, dimensions=meta["dimensions"], effective=opt
+        )
+        os.replace(project, output)
+        return metrics
+
+
+def project_controls(path):
+    """Read a bounded subset of print controls from an already inspected 3MF."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            info = z.getinfo("Metadata/project_settings.config")
+            if info.file_size > 1024**2:
+                return {}
+            doc = json.loads(z.read(info))
+        if not isinstance(doc, dict):
+            return {}
+        preset = _filter_profile({**doc, "name": "Project", "type": "process"})
+        choices = dict((preset or {}).get("defaults", {}))
+        for field, key, mapping in (
+            ("brim_type", "brim", {"no_brim": "off", "outer_only": "outer", "auto_brim": "auto"}),
+            ("ironing_type", "ironing", {"no ironing": "off", "top": "top", "topmost": "topmost"}),
+        ):
+            value = _one(doc.get(field))
+            if isinstance(value, str) and value in mapping:
+                choices[key] = mapping[value]
+        mode = _one(doc.get("support_type"))
+        enabled = _one(doc.get("enable_support"))
+        if enabled == "0":
+            choices["supports"] = "off"
+        elif enabled == "1" and mode in ("normal(auto)", "tree(auto)"):
+            choices["supports"] = mode.split("(")[0] + (
+                "-bed" if _one(doc.get("support_on_build_plate_only")) == "1" else ""
+            )
+        return {k: v for k, v in choices.items() if k not in ("filament", "nozzle")}
+    except (
+        KeyError,
+        ValueError,
+        TypeError,
+        OSError,
+        RuntimeError,
+        RecursionError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ):
+        return {}
+
+
 def slice_model(
     model: Path,
     output: Path,
@@ -667,34 +789,8 @@ def slice_model(
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".slice-", dir=output.parent) as tmp:
         work = Path(tmp).resolve()
-        shutil.copyfile(model, work / "model.stl")
-        for name, profile in settings.items():
-            (work / f"{name}.json").write_text(json.dumps(profile))
-        args = [
-            "--datadir",
-            "data",
-            "--outputdir",
-            ".",
-            "--load-settings",
-            "machine.json;process.json",
-            "--load-filaments",
-            "filament.json",
-            "--arrange",
-            "1",
-            "--orient",
-            "1" if opt["orientation"] == "auto" else "0",
-            "--mtcpp",
-            "3000000",
-            "--mstpp",
-            "600",
-            "--export-statistics",
-            "--slice",
-            "1",
-        ]
-        if opt["orientation"] == "largest-face":
-            args.append("--ground-largest-face")
-        if opt["copies"] > 1:
-            args.extend(["--clone-objects", str(opt["copies"])])
+        args = _prepare_plate(work, model, opt, settings)
+        args.extend(["--export-statistics", "--slice", "1"])
         progress(5)
         code = _run(work, args, progress)
         result_file = work / "result.json"

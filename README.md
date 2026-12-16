@@ -4,7 +4,14 @@
 
 [Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
 
-## New in ForgeSlice 0.3.0
+## New in ForgeSlice 0.4.0
+
+- **Prepare → Export editable 3MF** carries the arranged plate, material, copies and SimpleAF settings to desktop Orca. Save the project to your phone or send it to the shared folder. On return, **Compare settings** lets you select which supported print settings to reuse.
+- **Jobs** searches by model, material or printer. Filter ready slices and editable projects separately. Open **Plate cost & pricing** to estimate a selling price with waste, machine time, labor, extras and target margin.
+- **Settings → Workshop health** shows storage, updates, jobs and printer connectivity. **Orca desktop** links to the Plugin Hub and checks local plug-in files before copying.
+- [Unraid commands](docs/updates.md#unraid-commands) handle installation, upgrades, the optional update timer and verified private backups.
+
+## OrcaSlicer and plug-ins
 
 - **Settings → OrcaSlicer** shows the installed engine and checks stable releases. An optional [Unraid timer](docs/updates.md#connect-the-host-timer) enables one-tap Docker updates, idle checks and image rollback.
 - **Settings → Mobile add-ons** lets you install and review small tools that change plate settings. Apply one in Prepare.
@@ -12,7 +19,7 @@
 
 ## First run on Unraid
 
-Use an x86-64 host with Docker Compose v2 or newer. Open a terminal in the folder where you keep Docker projects. If you already extracted the ZIP, open the directory containing `compose.yaml` and run just the last command. Replace the example address with the **Unraid server's private LAN address**. Use the printer's own address later when adding a printer.
+For an existing installation, see [upgrading with your current data](docs/updates.md#unraid-commands). For a simulator trial, use an x86-64 host with Docker Compose v2 or newer. Open a terminal in the folder where you keep Docker projects. If you already extracted the ZIP, open the directory containing `compose.yaml` and run just the last command. Replace the example address with the **Unraid server's private LAN address**. Use the printer's own address later when adding a printer.
 
 ```bash
 git clone https://github.com/Addison16/ForgeSlicer.git
@@ -44,7 +51,7 @@ This builds the app and an isolated printer simulator. The first build downloads
 ## Boundaries
 
 - This release targets a single trusted workshop operator. The owner key grants control of every configured printer. Keep the web app, Moonraker, cameras and credentials private. Use a private VPN for remote access. Preserve the data volume and keep backups confidential.
-- [STL and 3MF](docs/geometry.md) imports use one material per job. Choose a plate for multi-plate projects. Embedded scripts, multi-color assignments and arbitrary print settings are excluded. Unsupported modifiers require an exported STL. Uploaded models are limited to 80 MiB.
+- [STL and 3MF](docs/geometry.md) imports use one material per job. Choose a plate for multi-plate projects. Embedded scripts and multi-color assignments are excluded. Importing process settings requires your review. Unsupported modifiers require an exported STL. Uploaded models are limited to 80 MiB.
 - A printer must already have working SimpleAF macros, Moonraker and the expected Klipper objects. The server does not install firmware, change Cartographer calibration or sense the physical bed. A queued slice never starts a physical print on its own.
 - Sites can require verification or change access. MakerWorld and private purchases use manual file import. Check license terms with the creator before selling prints.
 - An alert or camera view cannot guarantee a successful print. Treat displays of delivered G-code separately from actual print completion.
