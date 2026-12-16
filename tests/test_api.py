@@ -1,0 +1,492 @@
+"""HTTP and SQLite integration checks, isolated from operator files and hardware.
+
+Run with ORCA_BIN pointing at an unpacked OrcaSlicer AppRun to exercise the
+real subprocess worker. No test contacts a model service or physical printer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+from zipfile import ZipFile
+
+from fastapi.responses import Response
+from fastapi.testclient import TestClient
+
+from app import orca, store
+
+# Importing the server configures its file creation mask. Avoid leaking that
+# process-wide change to the rest of the test suite.
+_mask = os.umask(0o077)
+try:
+    from app import main
+finally:
+    os.umask(_mask)
+
+
+class Api(unittest.TestCase):
+    key = "private-integration-test-key"
+
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.data = Path(folder).resolve()
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "FORGESLICE_DATA": str(self.data),
+                    "FORGESLICE_PASSWORD": self.key,
+                },
+            )
+        )
+        # Both modules bind directory constants at import time. Patch them even
+        # when another test imported the server first, before starting the API.
+        for module in (main, store):
+            self.enterContext(
+                patch.multiple(
+                    module,
+                    DATA=self.data,
+                    MODELS=self.data / "models",
+                    JOBS=self.data / "jobs",
+                    PROFILES=self.data / "profiles",
+                )
+            )
+        self.enterContext(patch.object(main, "attempts", main.defaultdict(main.deque)))
+        self.printers = self.enterContext(patch.object(main, "Printer", autospec=True))
+        self.device = self.printers.return_value
+        self.device.status.return_value = {"ready": True, "state": "standby"}
+        self.device.control.return_value = {"ok": True}
+        self.device.upload.return_value = {"checksum": "a" * 64}
+        self.device.start.return_value = {"ok": True}
+
+    @staticmethod
+    def client():
+        return TestClient(
+            main.app,
+            base_url="https://forge.test",
+            headers={"x-forgeslice": "1", "Origin": "https://forge.test"},
+        )
+
+    def connected(self):
+        client = self.enterContext(self.client())
+        self.ok(client.post("/api/login", json={"password": self.key}))
+        return client
+
+    def ok(self, response):
+        self.assertEqual(response.status_code, 200, response.text[:500])
+        return response.json()
+
+    def sample(self, client):
+        return self.ok(client.post("/api/import", json={"provider": "sample", "model_id": "axis"}))
+
+    def printer(self, client, **changes):
+        payload = dict(machine="k1max", name="Test K1 Max", url="http://printer.invalid:7125")
+        return self.ok(client.post("/api/printers", json={**payload, **changes}))
+
+    def test_first_launch_key_survives_restart(self):
+        os.environ.pop("FORGESLICE_PASSWORD")
+        with self.assertLogs(main.LOG, "WARNING"), self.client() as client:
+            generated = (self.data / "access-key").read_text().strip()
+            self.assertGreaterEqual(len(generated), 20)
+            self.ok(client.post("/api/login", json={"password": generated}))
+        with self.client() as client:
+            self.assertEqual((self.data / "access-key").read_text().strip(), generated)
+            self.ok(client.post("/api/login", json={"password": generated}))
+
+    def test_session_csrf_cookie_and_revocation(self):
+        with self.client() as client:
+            self.assertEqual(client.get("/health").status_code, 200)
+            self.assertEqual(client.get("/api/state").status_code, 401)
+            self.assertEqual(client.post("/api/login", json={"password": "wrong"}).status_code, 403)
+            credentials = {"password": self.key}
+            for headers in ({"Origin": "https://unrelated.example"}, {"x-forgeslice": ""}):
+                result = client.post("/api/login", json=credentials, headers=headers)
+                self.assertEqual(result.status_code, 403)
+            result = client.post("/api/login", json=credentials)
+            self.ok(result)
+            cookie = result.headers["set-cookie"].lower()
+            for attribute in ("httponly", "samesite=strict", "secure"):
+                self.assertIn(attribute, cookie)
+            token = client.cookies[main.COOKIE]
+            state = client.get("/api/state")
+            self.assertEqual(state.headers["cache-control"], "no-store")
+            self.assertNotIn(self.key, state.text)
+            self.assertNotIn(token, state.text)
+            self.assertNotEqual(store.records("sessions")[0]["id"], token)
+            self.ok(client.post("/api/logout"))
+            client.cookies.set(main.COOKIE, token)
+            self.assertEqual(client.get("/api/state").status_code, 401)
+
+    def test_login_limit(self):
+        with self.client() as client:
+            for _ in range(10):
+                self.assertEqual(client.post("/api/login", json={"password": "bad"}).status_code, 403)
+            self.assertEqual(client.post("/api/login", json={"password": self.key}).status_code, 429)
+
+    def test_library_preview_download_and_restart(self):
+        with self.client() as client:
+            self.ok(client.post("/api/login", json={"password": self.key}))
+            token = client.cookies[main.COOKIE]
+            row = self.sample(client)
+            self.assertEqual(row["meta"]["dimensions"], [20, 20, 20])
+            self.assertGreater(row["meta"]["triangles"], 0)
+            endpoint = "/api/models/" + row["id"]
+            preview = client.get(endpoint + "/preview")
+            self.assertEqual(preview.headers["content-type"], "model/stl")
+            self.assertEqual(preview.content, client.get(endpoint + "/preview").content)
+            self.assertTrue(preview.content.startswith(b"ForgeSlice"))
+            self.assertEqual(client.get(endpoint + "/preview?plate=missing").status_code, 400)
+            self.assertEqual(
+                client.get(endpoint + "/download").content,
+                (main.ROOT / "samples" / "axis.stl").read_bytes(),
+            )
+            self.ok(
+                client.patch(
+                    endpoint,
+                    json={
+                        "favorite": True,
+                        "title": "Favorite cube",
+                        "category": "Fits",
+                        "notes": "Use PLA",
+                    },
+                )
+            )
+            store.put("jobs", {"id": "interrupted", "model": row["id"], "state": "slicing"})
+        self.assertTrue((self.data / "forge.db").is_file())
+        with self.client() as client:
+            client.cookies.set(main.COOKIE, token)
+            state = self.ok(client.get("/api/state"))
+            self.assertTrue(state["models"][0]["favorite"])
+            self.assertEqual(state["models"][0]["title"], "Favorite cube")
+            self.assertEqual(state["jobs"][0]["state"], "failed")
+            self.ok(client.delete(endpoint))
+            self.assertEqual(client.get(endpoint + "/preview").status_code, 404)
+            self.assertFalse((main.MODELS / row["id"]).exists())
+
+    def test_upload_and_profile_import(self):
+        client = self.connected()
+        stl = (main.ROOT / "samples" / "axis.stl").read_bytes()
+        for name, contents in (
+            ("bad.stl", b"Not geometry"),
+            ("toolpath.gcode", b"G28"),
+            ("bad.3mf", b"PK\x03\x04"),
+            ("empty.stl", b""),
+        ):
+            reply = client.post("/api/upload", files={"file": (name, contents)})
+            self.assertEqual(reply.status_code, 400, reply.text)
+        model = self.ok(client.post("/api/upload", files={"file": ("cube.STL", stl)}))
+        self.assertEqual(model["format"], "STL")
+        self.assertEqual(model["provider"], "local")
+        profile = {
+            "name": "Travel",
+            "type": "process",
+            "wall_loops": "4",
+            "post_process": ["user supplied script"],
+        }
+        uploaded = self.ok(
+            client.post("/api/profiles", files={"file": ("print.json", json.dumps(profile))})
+        )
+        self.assertEqual(uploaded[0]["defaults"]["walls"], 4)
+        self.assertNotIn("user supplied script", next(main.PROFILES.glob("*.json")).read_text())
+        preset = self.ok(
+            client.post("/api/presets", json={"name": "PETG part", "options": {"walls": 4}})
+        )
+        self.assertEqual(self.ok(client.get("/api/state"))["presets"][0]["id"], preset["id"])
+        self.ok(client.delete("/api/presets/" + preset["id"]))
+        self.ok(client.delete("/api/profiles/" + uploaded[0]["id"]))
+        self.assertEqual(self.ok(client.get("/api/state"))["profiles"], [])
+
+    def test_search_to_import_without_network(self):
+        client = self.connected()
+        model = dict(
+            provider="catalog",
+            id="234",
+            title="Test",
+            creator="Maker",
+            url="https://example.test",
+            image="",
+            license="CC0",
+            files=[dict(id="abc", name="cube.stl")],
+        )
+
+        async def download(provider, model_id, file_id, target):
+            self.assertEqual((provider, model_id, file_id), ("catalog", "234", "abc"))
+            target.write_bytes((main.ROOT / "samples" / "axis.stl").read_bytes())
+            return model, "cube.stl"
+
+        search = AsyncMock(return_value=[model])
+        detail = AsyncMock(return_value=model)
+        with patch.multiple(main.sources, search=search, detail=detail, download_with_detail=download):
+            rows = self.ok(client.get("/api/search?provider=catalog&q=cube&page=2"))
+            search.assert_awaited_once_with("catalog", "cube", 2)
+            self.assertEqual(rows, [model])
+            self.assertEqual(self.ok(client.get("/api/detail?provider=catalog&model_id=234")), model)
+            imported = self.ok(
+                client.post(
+                    "/api/import", json={"provider": "catalog", "model_id": "234", "file_id": "abc"}
+                )
+            )
+            self.assertEqual(imported["source_file"], "abc")
+            self.assertEqual(imported["creator"], "Maker")
+            self.assertEqual(imported["license"], "CC0")
+            self.assertEqual(imported["meta"]["dimensions"], [20, 20, 20])
+
+    def test_configuration_camera_and_control(self):
+        client = self.connected()
+        token = "printer-test-access"
+        printer = self.printer(client, api_key=token)
+        self.assertTrue(printer["has_key"])
+        self.assertNotIn("api_key", printer)
+        self.assertNotIn(token, client.get("/api/state").text)
+        endpoint = "/api/printers/" + printer["id"]
+        self.assertTrue(self.ok(client.get(endpoint + "/status"))["ready"])
+        self.device.camera.return_value = Response(b"test-frame", media_type="image/jpeg")
+        self.assertEqual(client.get(endpoint + "/camera?snapshot=true").content, b"test-frame")
+        self.device.camera.assert_awaited_once_with(snapshot=True)
+        command = {"revision": printer["revision"]}
+        for action in ("resume", "cancel", "emergency_stop"):
+            request = {**command, "action": action}
+            self.assertEqual(client.post(endpoint + "/control", json=request).status_code, 400)
+        self.device.control.assert_not_awaited()
+        self.ok(client.post(endpoint + "/control", json={**command, "action": "pause"}))
+        self.ok(
+            client.post(endpoint + "/control", json={**command, "action": "resume", "confirmed": True})
+        )
+        self.device.control.assert_awaited_with("resume", {})
+        same = self.printer(client, id=printer["id"], name="Updated")
+        self.assertTrue(same["has_key"])
+        self.assertNotEqual(same["revision"], printer["revision"])
+        stale = {**command, "action": "cancel", "confirmed": True}
+        self.assertEqual(client.post(endpoint + "/control", json=stale).status_code, 400)
+        self.assertEqual(self.device.control.await_count, 2)
+        changed = self.printer(client, id=printer["id"], url="http://new.invalid")
+        self.assertFalse(changed["has_key"])
+        self.ok(client.delete(endpoint))
+        self.assertEqual(client.get(endpoint + "/status").status_code, 404)
+
+    def test_queue_validation_and_cancel(self):
+        async def hold_worker():
+            await asyncio.Event().wait()
+
+        self.enterContext(patch.object(main, "worker_loop", hold_worker))
+        client = self.connected()
+        model = self.sample(client)
+        printer = self.printer(client)
+        payload = dict(model=model["id"], machine="k1max", printer=printer["id"])
+        for override in (
+            {"machine": "other"},
+            {"machine": "k1"},
+            {"options": {"walls": -1}},
+            {"rotate": [0, 0, 361]},
+            {"options": {"start_gcode": "G28"}},
+        ):
+            self.assertEqual(client.post("/api/jobs", json={**payload, **override}).status_code, 400)
+        job = self.ok(client.post("/api/jobs", json=payload))
+        path = "/api/jobs/" + job["id"]
+        self.assertEqual(client.get(path + "/download").status_code, 400)
+        self.assertEqual(client.delete(path).status_code, 400)
+        self.assertEqual(client.delete("/api/models/" + model["id"]).status_code, 400)
+        self.assertEqual(self.ok(client.post(path + "/cancel"))["state"], "cancelled")
+        self.assertEqual(client.post(path + "/cancel").status_code, 400)
+        self.ok(client.delete(path))
+        self.assertFalse((main.JOBS / job["id"]).exists())
+        self.assertEqual(self.ok(client.get("/api/jobs")), [])
+
+    def test_send_confirmations_stale_settings_and_retries(self):
+        client = self.connected()
+        printer = self.printer(client)
+        job = store.put("jobs", dict(machine="k1max", state="ready", history=[]))
+        path = main.JOBS / job["id"]
+        path.mkdir()
+        (path / "print.gcode").write_text("; fixture\n")
+        endpoint = "/api/jobs/" + job["id"] + "/send"
+        body = dict(
+            printer=printer["id"],
+            revision=printer["revision"],
+            request_id="1" * 16,
+            start=True,
+            profile_checked=True,
+            bed_clear=True,
+        )
+        for patch_data in ({"revision": "old"}, {"bed_clear": False}, {"profile_checked": False}):
+            self.assertEqual(client.post(endpoint, json={**body, **patch_data}).status_code, 400)
+        self.device.status.return_value = {"ready": False}
+        self.assertEqual(client.post(endpoint, json=body).status_code, 400)
+        self.device.upload.assert_not_awaited()
+        # An upload-only request never issues a start command.
+        uploaded = self.ok(client.post(endpoint, json={**body, "start": False, "request_id": "2" * 16}))
+        self.assertEqual(uploaded["state"], "uploaded")
+        self.device.start.assert_not_awaited()
+        self.device.status.return_value = {"ready": True}
+        sent = self.ok(client.post(endpoint, json=body))
+        self.assertEqual(sent["state"], "started")
+        self.device.start.assert_awaited_once_with(sent["filename"], "a" * 64)
+        self.assertEqual(client.post(endpoint, json=body).status_code, 400)
+        self.assertEqual(self.device.upload.await_count, 2)
+        self.device.start.side_effect = ValueError("No response")
+        attempt = {**body, "request_id": "3" * 16}
+        self.assertEqual(client.post(endpoint, json=attempt).status_code, 400)
+        self.assertEqual(client.post(endpoint, json=attempt).status_code, 400)
+        self.assertEqual(self.device.start.await_count, 2)
+        records = self.ok(client.get("/api/jobs"))[0]["history"]
+        self.assertEqual([r["state"] for r in records], ["start unconfirmed", "started", "uploaded"])
+        changed = self.printer(client, id=printer["id"], machine="k1")
+        incompatible = {**body, "request_id": "4" * 16, "revision": changed["revision"]}
+        self.assertEqual(client.post(endpoint, json=incompatible).status_code, 400)
+        self.assertEqual(self.device.upload.await_count, 3)
+
+    def test_transfer_usage_guard(self):
+        client = self.connected()
+        for failed in (True, False):
+            event = {"request_id": "token", "state": "started"}
+            job = store.put("jobs", {"state": "ready", "history": [event]})
+            endpoint = "/api/jobs/" + job["id"] + "/usage"
+            body = {"confirmed": True, "grams": 14.13, "transfer": "token", "spool": 72}
+            use = AsyncMock(return_value={"remaining": 100.5})
+            if failed:
+                use.side_effect = ValueError("Lost connection after sending")
+            with (
+                patch.object(main.spools, "enabled", return_value=True),
+                patch.object(main.spools, "use", use),
+            ):
+                self.assertEqual(
+                    client.post(endpoint, json={**body, "confirmed": False}).status_code, 400
+                )
+                self.assertEqual(
+                    client.post(endpoint, json={**body, "transfer": "none"}).status_code, 400
+                )
+                use.assert_not_awaited()
+                self.assertEqual(client.post(endpoint, json=body).status_code, 400 if failed else 200)
+                self.assertEqual(client.post(endpoint, json=body).status_code, 400)
+                use.assert_awaited_once_with(72, 14.13)
+                status = store.get("jobs", job["id"])["history"][0]["usage"]["status"]
+                self.assertEqual(status, "unconfirmed" if failed else "recorded")
+
+    def test_thumbnail_needs_login(self):
+        client = self.connected()
+        stl = (main.ROOT / "samples" / "comb.stl").read_bytes()
+        model = self.ok(client.post("/api/upload", files={"file": ("clip.stl", stl)}))
+        result = client.get(model["image"])
+        self.assertEqual(result.headers["content-type"], "image/webp")
+        self.assertTrue(result.content.startswith(b"RIFF"))
+        self.ok(client.post("/api/logout"))
+        self.assertEqual(client.get(model["image"]).status_code, 401)
+
+    def wait_for_worker(self, client, payload):
+        job = self.ok(client.post("/api/jobs", json=payload))
+        end = time.monotonic() + 120
+        while job["state"] in ("queued", "slicing") and time.monotonic() < end:
+            time.sleep(0.1)
+            job = next(row for row in self.ok(client.get("/api/jobs")) if row["id"] == job["id"])
+        self.assertEqual(job["state"], "ready", job)
+        self.assertEqual(job["progress"], 100)
+        return job
+
+    @unittest.skipUnless(orca.available(), "Set ORCA_BIN to enable the real Orca worker test")
+    def test_selected_3mf_plate_sliced_with_server_profiles(self):
+        # Two tetrahedron instances of different sizes on separate plates. An
+        # embedded print file and profile must have no effect on the new slice.
+        src = io.BytesIO()
+        with ZipFile(src, "w") as z:
+            z.writestr(
+                "3D/3dmodel.model",
+                """<model unit="millimeter">
+            <resources><object id="1"><mesh><vertices>
+                <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/>
+                <vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/>
+            </vertices><triangles>
+                <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+                <triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/>
+            </triangles></mesh></object></resources><build>
+                <item objectid="1"/>
+                <item objectid="1" transform="1 0 0 0 1 0 0 0 0.5 390 0 0"/>
+            </build></model>""",
+            )
+            z.writestr(
+                "Metadata/model_settings.config",
+                "<config>"
+                + "".join(
+                    f'<plate><metadata key="plater_id" value="{i + 1}"/><model_instance>'
+                    '<metadata key="object_id" value="1"/>'
+                    f'<metadata key="instance_id" value="{i}"/></model_instance></plate>'
+                    for i in range(2)
+                )
+                + "</config>",
+            )
+            z.writestr("Metadata/project_settings.config", '{"machine_start_gcode":"EMBEDDED"}')
+            z.writestr("Metadata/plate_2.gcode", "; EMBEDDED")
+        client = self.connected()
+        result = client.post("/api/upload", files={"file": ("two.3mf", src.getvalue())})
+        model = self.ok(result)
+        self.assertEqual([p["id"] for p in model["meta"]["plates"]], ["1", "2"])
+        job = self.wait_for_worker(client, {"model": model["id"], "machine": "k1c", "plate": "2"})
+        self.assertGreater(job["metrics"]["layers"], 15)
+        self.assertLessEqual(job["metrics"]["layers"], 25)
+        output = client.get("/api/jobs/" + job["id"] + "/download").content
+        self.assertIn(b"START_PRINT EXTRUDER_TEMP=", output)
+        # Orca may drop the very tip of the tetrahedron. The reported layer
+        # count on the printer must match the actual printable layers.
+        self.assertIn(f"SET_PRINT_STATS_INFO TOTAL_LAYER={job['metrics']['layers']}\n".encode(), output)
+        self.assertNotIn(b"EMBEDDED", output)
+        self.printers.assert_not_called()
+
+    @unittest.skipUnless(orca.available(), "Set ORCA_BIN to enable the real Orca worker test")
+    def test_real_worker_preview_and_transfer(self):
+        client = self.connected()
+        self.assertTrue(self.ok(client.get("/api/state"))["slicer"])
+        printer = self.printer(client)
+        model = self.sample(client)
+        job = self.wait_for_worker(
+            client,
+            {
+                "model": model["id"],
+                "printer": printer["id"],
+                "machine": "k1max",
+                "scale": 0.5,
+                "rotate": [0, 0, 90],
+                "plate": "1",
+            },
+        )
+        metrics = job["metrics"]
+        self.assertEqual(metrics["layers"], 50)
+        for key in ("time_seconds", "grams", "filament_mm"):
+            self.assertGreater(metrics[key], 0)
+        endpoint = "/api/jobs/" + job["id"]
+        for n in (0, 24, 49):
+            layer = self.ok(client.get(endpoint + f"/layer?n={n}"))
+            self.assertAlmostEqual(layer["z"], (n + 1) * 0.2)
+            self.assertGreater(len(layer["segments"]), 0)
+        self.assertEqual(client.get(endpoint + "/layer?n=50").status_code, 400)
+        result = client.get(endpoint + "/download").content
+        self.assertIn(b"START_PRINT EXTRUDER_TEMP=", result)
+        self.assertIn(b"END_PRINT", result)
+        self.device.upload.assert_not_awaited()
+        digest = hashlib.sha256(result).hexdigest()
+        self.device.upload.return_value = {"checksum": digest}
+        sent = self.ok(
+            client.post(
+                endpoint + "/send",
+                json={
+                    "printer": printer["id"],
+                    "revision": printer["revision"],
+                    "request_id": "0" * 32,
+                    "profile_checked": True,
+                    "bed_clear": True,
+                    "start": True,
+                },
+            )
+        )
+        self.device.start.assert_awaited_once_with(sent["filename"], digest)
+        self.assertEqual(self.device.upload.await_args.args[0].read_bytes(), result)
+
+
+if __name__ == "__main__":
+    unittest.main()

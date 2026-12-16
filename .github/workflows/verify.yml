@@ -1,0 +1,29 @@
+name: Verify ForgeSlice
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate deployment
+        run: |
+          docker compose --profile simulator config --quiet
+          docker compose --profile simulator build
+          docker compose --profile simulator up --no-build -d --wait
+          curl --fail http://127.0.0.1:8486/health
+          docker compose --profile simulator down -v
+      - name: Test on the runner with the same slicer
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m playwright install --with-deps chromium
+          sudo sh docker/install-orca.sh
+          python -m unittest discover -s tests -v
+          python -m tools.samples_check

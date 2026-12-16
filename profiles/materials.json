@@ -1,0 +1,7 @@
+{
+  "PLA":  {"hotend":210,"first":215,"bed":55,"bed_first":60,"max_flow":12,"density":1.24,"fan":100,"fan_min":85,"price":20},
+  "PETG": {"hotend":240,"first":245,"bed":75,"bed_first":80,"max_flow":8,"density":1.27,"fan":45,"fan_min":25,"price":22},
+  "ABS":  {"hotend":250,"first":255,"bed":100,"bed_first":100,"max_flow":12,"density":1.04,"fan":20,"fan_min":0,"price":22},
+  "ASA":  {"hotend":255,"first":260,"bed":100,"bed_first":100,"max_flow":10,"density":1.07,"fan":20,"fan_min":0,"price":28},
+  "TPU":  {"hotend":225,"first":230,"bed":45,"bed_first":50,"max_flow":3,"density":1.21,"fan":80,"fan_min":50,"price":32}
+}

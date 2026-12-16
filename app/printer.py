@@ -1,0 +1,602 @@
+"""Narrow, authenticated Moonraker client and same-origin JPEG camera relay.
+
+Connection settings come from the operator. Model sources, jobs and uploaded
+files cannot supply URLs, Moonraker API paths or arbitrary printer commands.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+from contextlib import asynccontextmanager
+from ipaddress import ip_address
+from pathlib import Path
+from typing import AsyncIterator
+from urllib.parse import urljoin
+from weakref import WeakValueDictionary
+
+import anyio
+import httpx
+from fastapi.responses import Response, StreamingResponse
+
+
+class PrinterError(ValueError):
+    """Safe error for the authenticated UI. Never include upstream bodies or URLs."""
+
+
+# These are the objects used by SimpleAF on the K1 family. Moonraker omits
+# objects absent from other Klipper configurations.
+_OBJECTS = {
+    "webhooks": ["state"],
+    "print_stats": None,
+    "virtual_sdcard": ["progress", "is_active"],
+    "pause_resume": ["is_paused"],
+    "idle_timeout": ["state"],
+    "extruder": ["temperature", "target"],
+    "heater_bed": ["temperature", "target"],
+    "temperature_sensor chamber_temp": ["temperature"],
+    "temperature_sensor chamber": ["temperature"],
+    "temperature_fan chamber_fan": ["temperature"],
+    "gcode_move": ["speed_factor"],
+    "fan": ["speed"],
+    "output_pin light_pin": ["value"],
+}
+
+_MAX_FRAME = 8 * 1024 * 1024
+_MAX_GCODE = 1024 * 1024 * 1024
+_MEDIA_HEADERS = {
+    "Cache-Control": "no-store, private",
+    "X-Accel-Buffering": "no",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+_locks: WeakValueDictionary = WeakValueDictionary()
+
+
+def _url(raw: str, camera: bool = False) -> httpx.URL:
+    error = "Use an absolute HTTP(S) URL without credentials."
+    if not isinstance(raw, str) or len(raw) > 2048 or re.search(r"[\s\x00-\x1f\x7f\\#]", raw):
+        raise PrinterError(error)
+    try:
+        url = httpx.URL(raw)
+    except (ValueError, httpx.InvalidURL):
+        raise PrinterError(error) from None
+    if (
+        url.scheme not in ("http", "https")
+        or not url.host
+        or url.userinfo
+        or (url.port is not None and not 0 < url.port <= 65535)
+        or (not camera and "?" in raw)
+    ):
+        raise PrinterError(error)
+    if camera and any(
+        re.search(r"pass|user|token|auth|secret|key|signature|credential", key, re.I)
+        for key in url.params
+    ):
+        raise PrinterError("Do not include credentials in a camera URL.")
+    try:
+        addr = ip_address(url.host)
+    except ValueError:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", url.host):
+            raise PrinterError(error) from None
+    else:
+        if addr.is_link_local or addr.is_unspecified or addr.is_multicast:
+            raise PrinterError(error)
+    return url
+
+
+def validate_config(config: dict) -> dict:
+    """Validate trusted administrator settings. Private LAN addresses are expected."""
+    config = dict(config)
+    config["url"] = str(_url(config.get("url", ""))).rstrip("/")
+    for name in ("camera_url", "snapshot_url"):
+        if config.get(name):
+            config[name] = str(_url(config[name], camera=True))
+    key = config.get("api_key") or ""
+    if not isinstance(key, str) or not re.fullmatch(r"[!-~]{0,512}", key):
+        raise PrinterError("Invalid Moonraker API key format.")
+    return config
+
+
+def _filename(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,154}\.gcode", value):
+        raise PrinterError("Invalid remote G-code filename.")
+    return value
+
+
+def _check_response(response: httpx.Response, device: str = "Moonraker"):
+    if response.is_success:
+        return
+    if response.status_code in (401, 403):
+        if device == "Camera":
+            raise PrinterError("Camera access denied. Check camera permissions.")
+        raise PrinterError("Moonraker access denied. Check your API key and trusted clients.")
+    if response.is_redirect:
+        raise PrinterError(f"{device} redirected the request. Configure the final address.")
+    raise PrinterError(f"{device} returned HTTP {response.status_code}. Check the device and its logs.")
+
+
+def _number(value, default=None):
+    if type(value) in (float, int) and -1e10 < value < 1e10:
+        return value
+    return default
+
+
+def _mapping(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+@asynccontextmanager
+async def _network(seconds: int, device="Moonraker", command=False):
+    try:
+        async with asyncio.timeout(seconds):
+            yield
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, OSError):
+        hint = (
+            " Check the printer before trying again."
+            if command
+            else " Check the address and connection."
+        )
+        raise PrinterError(f"No reliable response from {device}.{hint}") from None
+
+
+def _discovered_url(base: str, raw: str) -> str | None:
+    """Only follow a device-supplied webcam URL on that same device, never another host."""
+    if not isinstance(raw, str) or not raw or raw.startswith("//"):
+        return None
+    origin = _url(base)
+    # The SimpleAF nginx webcam proxy listens on 80. Moonraker itself
+    # listens on 7125 and does not handle relative /webcam routes.
+    if origin.port == 7125:
+        origin = origin.copy_with(port=None)
+    try:
+        url = _url(urljoin(str(origin) + "/", raw), camera=True)
+    except (PrinterError, ValueError):
+        return None
+    if url.host != origin.host or (origin.scheme == "https" and url.scheme != "https"):
+        return None
+    if not re.fullmatch(
+        r"/(?:webcam\d*|camera\d*|cam\d*|stream|snapshot|video|mjpeg|jpg)?/?"
+        r"(?:stream|snapshot|video|mjpeg|jpg)?(?:\.(?:jpe?g|mjpeg|mjpg))?",
+        url.path,
+        re.I,
+    ):
+        return None
+    return str(url)
+
+
+class _CameraResponse(StreamingResponse):
+    """Release the camera even when the browser leaves in the middle of send()."""
+
+    def __init__(self, parts, frames):
+        self.frames = frames
+        super().__init__(
+            parts, headers=_MEDIA_HEADERS, media_type="multipart/x-mixed-replace; boundary=forgeframe"
+        )
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.frames.aclose()
+
+
+async def _decode_frames(response: httpx.Response) -> AsyncIterator[bytes]:
+    _check_response(response, "Camera")
+    mime = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if mime not in ("multipart/x-mixed-replace", "image/jpeg", "image/jpg"):
+        raise PrinterError("Expected an MJPEG stream or a JPEG snapshot.")
+    # Reframe only JPEG data, discarding upstream headers, non-image parts and
+    # multipart boundaries. Bound both frame size and wait for slow senders.
+    buf = bytearray()
+    offset = 0
+    deadline = asyncio.get_running_loop().time() + 12
+    async for chunk in response.aiter_bytes():
+        if asyncio.get_running_loop().time() > deadline:
+            raise PrinterError("Camera frame timed out.")
+        buf.extend(chunk)
+        while True:
+            end = buf.find(b"\xff\xd9", offset)
+            if end < 0:
+                if len(buf) > _MAX_FRAME:
+                    raise PrinterError("Camera frame is too large.")
+                offset = max(0, len(buf) - 1)
+                break
+            start = buf.find(b"\xff\xd8", 0, end)
+            if start < 0 or end + 2 > _MAX_FRAME:
+                raise PrinterError("Invalid camera frame.")
+            frame = bytes(buf[start : end + 2])
+            del buf[: end + 2]
+            offset = 0
+            yield frame
+            if mime != "multipart/x-mixed-replace":
+                return
+            deadline = asyncio.get_running_loop().time() + 12
+    raise PrinterError("Camera stream ended. Reconnect to try again.")
+
+
+class Printer:
+    def __init__(self, config: dict, *, transport=None):
+        self.config = validate_config(config)
+        self.url = self.config["url"]
+        self.transport = transport
+
+    def _client(self, *, camera=False) -> httpx.AsyncClient:
+        # A fresh camera client prevents sharing cookies or a Moonraker API key
+        # with a stream server, including a camera hosted on the same hostname.
+        headers = {"Accept-Encoding": "identity"}
+        if not camera and self.config.get("api_key"):
+            headers["X-Api-Key"] = self.config["api_key"]
+        return httpx.AsyncClient(
+            headers=headers,
+            transport=self.transport,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(8, connect=4),
+        )
+
+    @asynccontextmanager
+    async def _exclusive(self):
+        # Do not let delayed button presses wait in line, especially print starts.
+        lock = _locks.setdefault((asyncio.get_running_loop(), self.url), asyncio.Lock())
+        if lock.locked():
+            raise PrinterError("A printer action is already in progress.")
+        async with lock:
+            yield
+
+    async def _request(self, client, endpoint, *, post=False, command=False, seconds=10, **kwargs):
+        async with _network(seconds, command=command):
+            async with client.stream(
+                "POST" if post else "GET", self.url + endpoint, **kwargs
+            ) as response:
+                _check_response(response)
+                raw = bytearray()
+                async for chunk in response.aiter_bytes():
+                    raw.extend(chunk)
+                    if len(raw) > 2 * 1024 * 1024:
+                        raise PrinterError("Moonraker response exceeds the size limit.")
+        try:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise PrinterError("Invalid Moonraker response. Check the printer API address.") from None
+        if not isinstance(body, dict) or "error" in body:
+            raise PrinterError("Moonraker rejected the request. Check the printer logs.")
+        # File upload returns its object directly. RPC endpoints wrap theirs.
+        return body.get("result", body)
+
+    async def _optional(self, client, endpoint):
+        try:
+            return _mapping(await self._request(client, endpoint))
+        except PrinterError:
+            return {}
+
+    async def _cameras(self, client) -> tuple[str | None, str | None]:
+        stream, snapshot = self.config.get("camera_url"), self.config.get("snapshot_url")
+        if stream or snapshot:
+            return stream or None, snapshot or None
+        data = await self._optional(client, "/server/webcams/list")
+        cams = data.get("webcams")
+        for cam in cams if isinstance(cams, list) else []:
+            if not isinstance(cam, dict) or cam.get("enabled", True) is not True:
+                continue
+            if str(cam.get("service", "")).lower() in ("", "mjpegstreamer", "mjpeg", "ustreamer"):
+                stream = _discovered_url(self.url, cam.get("stream_url"))
+            snapshot = _discovered_url(self.url, cam.get("snapshot_url"))
+            if stream or snapshot:
+                return stream, snapshot
+        return None, None
+
+    def _base_status(self) -> dict:
+        return {
+            **{key: self.config.get(key) for key in ("id", "name", "machine")},
+            "online": False,
+            "ready": False,
+            "state": "offline",
+            "message": "",
+            "filename": "",
+            "progress": 0.0,
+            "elapsed": 0,
+            "eta": None,
+            "layer": None,
+            "layers": None,
+            "nozzle": None,
+            "nozzle_target": None,
+            "bed": None,
+            "bed_target": None,
+            "chamber": None,
+            "speed": 100,
+            "fan": 0,
+            "light": None,
+            "queue": 0,
+            "camera": False,
+            "snapshot": False,
+        }
+
+    async def _status(self, client, *, cameras=False) -> dict:
+        out = self._base_status()
+        calls = [
+            self._request(client, "/printer/objects/query", post=True, json={"objects": _OBJECTS}),
+            self._optional(client, "/server/job_queue/status"),
+        ]
+        if cameras:
+            calls.append(self._cameras(client))
+        data, queue, *feeds = await asyncio.gather(*calls, return_exceptions=True)
+        if cameras and isinstance(feeds[0], tuple):
+            out["camera"] = out["snapshot"] = any(feeds[0])
+        if isinstance(data, PrinterError):
+            out["message"] = str(data)
+            return out
+        objects = _mapping(_mapping(data).get("status"))
+        if not objects:
+            out["message"] = "Printer status unavailable. Check the Klipper connection."
+            return out
+
+        def obj(name):
+            return _mapping(objects.get(name))
+
+        stats, sd = obj("print_stats"), obj("virtual_sdcard")
+        hook = obj("webhooks").get("state")
+        state = stats.get("state")
+        allowed = ("printing", "paused", "standby", "complete", "cancelled", "error")
+        if hook != "ready":
+            state = hook if hook in ("startup", "shutdown", "error") else "offline"
+            out["message"] = "Klipper is unavailable. Check the printer console."
+        elif state not in allowed:
+            state = "busy"
+            out["message"] = "Print state unknown."
+        elif state == "error":
+            out["message"] = "Print error. Check the printer console."
+        elif state in ("printing", "paused") and obj("pause_resume").get("is_paused") is True:
+            state = "paused"
+        elif state in ("standby", "complete", "cancelled") and (
+            sd.get("is_active") is not False
+            or obj("pause_resume").get("is_paused") is True
+            or obj("idle_timeout").get("state") == "Printing"
+        ):
+            state = "busy"
+            out["message"] = "Printer is still active. Wait for it to become idle."
+
+        queue = _mapping(queue)
+        waiting = queue.get("queued_jobs")
+        queue_known = isinstance(waiting, list) and queue.get("queue_state") in ("paused", "ready")
+        out["queue"] = len(waiting) if isinstance(waiting, list) else 0
+        idle = state in ("standby", "complete", "cancelled")
+        if idle and not queue_known:
+            state = "busy"
+            out["message"] = "Print queue is busy or unavailable."
+        elif idle and waiting:
+            state = "busy"
+            out["message"] = "Clear the Moonraker queue before starting another job."
+
+        elapsed = max(0, int(_number(stats.get("total_duration"), 0)))
+        printing = max(0, _number(stats.get("print_duration"), elapsed))
+        progress = max(0, min(1, _number(sd.get("progress"), 0)))
+        if state == "complete":
+            progress = 1
+        elif state in ("printing", "paused") and progress >= 0.005 and printing:
+            out["eta"] = round(printing * (1 - progress) / progress)
+        info = _mapping(stats.get("info"))
+        name = stats.get("filename")
+        light = _number(obj("output_pin light_pin").get("value"))
+        out.update(
+            online=state != "offline",
+            state=state,
+            ready=state in ("standby", "complete", "cancelled"),
+            filename=name[:256] if isinstance(name, str) else "",
+            progress=progress,
+            elapsed=elapsed,
+            layer=_number(info.get("current_layer")),
+            layers=_number(info.get("total_layer")),
+            speed=round(_number(obj("gcode_move").get("speed_factor"), 1) * 100),
+            fan=round(_number(obj("fan").get("speed"), 0) * 100),
+            light=None if light is None else light > 0,
+        )
+        for key, sensor in (("nozzle", "extruder"), ("bed", "heater_bed")):
+            out[key] = _number(obj(sensor).get("temperature"))
+            out[key + "_target"] = _number(obj(sensor).get("target"))
+        for sensor in (
+            "temperature_sensor chamber_temp",
+            "temperature_sensor chamber",
+            "temperature_fan chamber_fan",
+        ):
+            out["chamber"] = _number(obj(sensor).get("temperature"))
+            if out["chamber"] is not None:
+                break
+        return out
+
+    async def status(self) -> dict:
+        async with self._client() as client:
+            return await self._status(client, cameras=True)
+
+    async def upload(self, path: Path, filename: str) -> dict:
+        """Upload a local slice using a new unique name, never enqueue or start."""
+        filename = _filename(filename)
+        async with self._exclusive(), self._client() as client:
+            try:
+                size = path.stat().st_size
+                if not 0 < size <= _MAX_GCODE:
+                    raise PrinterError("G-code file is empty or larger than 1 GiB.")
+                checksum = await asyncio.to_thread(_digest, path)
+                with path.open("rb") as handle:
+                    result = await self._request(
+                        client,
+                        "/server/files/upload",
+                        post=True,
+                        seconds=600,
+                        timeout=httpx.Timeout(180, connect=5),
+                        data={"root": "gcodes", "print": "false", "checksum": checksum},
+                        files={"file": (filename, handle, "application/octet-stream")},
+                    )
+            except OSError:
+                raise PrinterError("Unable to read the local G-code file.") from None
+            result = _mapping(result)
+            item = _mapping(result.get("item"))
+            if result.get("print_started") is True or result.get("print_queued") is True:
+                raise PrinterError("Unexpected print or queue activity. Check the printer immediately.")
+            if (
+                result.get("print_started") is not False
+                or result.get("print_queued") is not False
+                or item.get("root") != "gcodes"
+                or item.get("path") != filename
+                or item.get("size") != size
+            ):
+                raise PrinterError(
+                    "Could not verify the upload. Check the file and Moonraker preprocessing."
+                )
+            return {"filename": filename, "size": size, "checksum": checksum}
+
+    async def _verify(self, client, filename: str, checksum: str):
+        # Moonraker's upload checksum covers the original upload, not any
+        # subsequent preprocessing or external replacements. Verify again.
+        remote = hashlib.sha256()
+        size = 0
+        async with _network(300):
+            async with client.stream(
+                "GET",
+                self.url + "/server/files/gcodes/" + filename,
+                timeout=httpx.Timeout(45, connect=5),
+                headers={"Cache-Control": "no-cache"},
+            ) as response:
+                _check_response(response)
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > _MAX_GCODE:
+                        raise PrinterError("Printer file exceeds the 1 GiB limit.")
+                    remote.update(chunk)
+        if not size or not hmac.compare_digest(remote.hexdigest(), checksum):
+            raise PrinterError("G-code on printer differs from the reviewed slice. Print blocked.")
+
+    async def _command(self, client, endpoint, **kwargs):
+        result = await self._request(
+            client,
+            endpoint,
+            post=True,
+            command=True,
+            seconds=45,
+            timeout=httpx.Timeout(40, connect=4),
+            **kwargs,
+        )
+        if result != "ok":
+            raise PrinterError("Command not confirmed. Check the printer before trying again.")
+
+    async def start(self, filename: str, checksum: str) -> dict:
+        filename = _filename(filename)
+        if not isinstance(checksum, str) or not re.fullmatch("[a-f0-9]{64}", checksum):
+            raise PrinterError("Missing or invalid slice checksum.")
+        async with self._exclusive(), self._client() as client:
+            await self._verify(client, filename, checksum)
+            state = await self._status(client)
+            if not state["ready"]:
+                raise PrinterError(state["message"] or "Printer is not idle.")
+            await self._command(client, "/printer/print/start", json={"filename": filename})
+            return {"filename": filename, "started": True}
+
+    async def control(self, action: str, params: dict | None = None) -> dict:
+        params = {} if params is None else params
+        if not isinstance(params, dict) or action not in (
+            "pause",
+            "resume",
+            "cancel",
+            "emergency_stop",
+            "light",
+            "speed",
+        ):
+            raise PrinterError("Unknown printer action.")
+        async with self._client() as client:
+            # Emergency stop must not wait on a status request or an upload.
+            if action == "emergency_stop":
+                await self._command(client, "/printer/emergency_stop")
+                return {"ok": True}
+            if action == "light" and type(params.get("on")) is not bool:
+                raise PrinterError("Select light on or off.")
+            if action == "speed":
+                percent = params.get("percent")
+                if type(percent) is not int or not 10 <= percent <= 150:
+                    raise PrinterError("Choose an integer speed between 10% and 150%.")
+            async with self._exclusive():
+                state = await self._status(client)
+                if not state["online"]:
+                    raise PrinterError(state["message"] or "Printer offline.")
+                if action == "light":
+                    if state["light"] is None:
+                        raise PrinterError("This printer does not expose a light pin.")
+                    script = f"SET_PIN PIN=light_pin VALUE={int(params['on'])}"
+                    await self._command(client, "/printer/gcode/script", json={"script": script})
+                else:
+                    allowed = {
+                        "pause": ("printing",),
+                        "resume": ("paused",),
+                        "speed": ("printing", "paused"),
+                        "cancel": ("printing", "paused"),
+                    }
+                    if state["state"] not in allowed[action]:
+                        raise PrinterError("This control is unavailable in the current printer state.")
+                    if action == "speed":
+                        await self._command(
+                            client, "/printer/gcode/script", json={"script": f"M220 S{percent}"}
+                        )
+                    else:
+                        await self._command(client, "/printer/print/" + action)
+                return {"ok": True}
+
+    async def _frames(self, stream, still) -> AsyncIterator[bytes]:
+        async with self._client(camera=True) as client:
+            while True:
+                try:
+                    async with client.stream("GET", stream or still) as response:
+                        async for frame in _decode_frames(response):
+                            yield frame
+                except (httpx.HTTPError, OSError, PrinterError) as exc:
+                    if stream and still and stream != still:
+                        stream = None  # fall back to one snapshot per second
+                        continue
+                    if isinstance(exc, PrinterError):
+                        raise
+                    raise PrinterError("Camera unavailable. Check the stream URL.") from None
+                await asyncio.sleep(1)
+
+    async def camera(self, snapshot: bool = False) -> Response:
+        async with self._client() as client:
+            stream, still = await self._cameras(client)
+        if not stream and not still:
+            raise PrinterError("No compatible camera found. Configure an MJPEG URL or JPEG snapshot.")
+        frames = self._frames(None if snapshot and still else stream, still)
+        try:
+            async with _network(16, device="Camera"):
+                first = await anext(frames)
+        except BaseException:
+            await frames.aclose()
+            raise
+        if snapshot:
+            await frames.aclose()
+            return Response(first, media_type="image/jpeg", headers=_MEDIA_HEADERS)
+
+        async def parts():
+            try:
+                frame = first
+                while True:
+                    yield (
+                        b"--forgeframe\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(frame)).encode()
+                        + b"\r\n\r\n"
+                        + frame
+                        + b"\r\n"
+                    )
+                    frame = await anext(frames)
+            except (PrinterError, StopAsyncIteration):
+                yield b"--forgeframe--\r\n"
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await frames.aclose()
+
+        return _CameraResponse(parts(), frames)

@@ -1,0 +1,1596 @@
+import { mountModel, mountLayer } from './viewer.js'
+
+const $ = (s, el = document) => el.querySelector(s)
+const $$ = (s, el = document) => [...el.querySelectorAll(s)]
+const page = $('#page'),
+  modal = $('#sheet'),
+  nav = $('nav'),
+  header = $('header')
+const esc = (v) =>
+  String(v ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  )
+const safeUrl = (v) => (/^https?:\/\//i.test(v) || /^\/(?:api|static)\//.test(v) ? esc(v) : '')
+const i = (name, size = 20) =>
+  `<svg class="ic" width="${size}" height="${size}" aria-hidden="true"><use href="/static/icons.svg#${name}"/></svg>`
+const btn = (action, label, glyph = '', cls = '', val = '', attrs = '') =>
+  `<button type="button" class="${cls}" data-action="${action}" data-v="${esc(val)}" ${attrs}>${glyph ? i(glyph) : ''}${label}</button>`
+const ib = (action, glyph, label, val = '', cls = 'icon') =>
+  btn(action, '', glyph, cls, val, `aria-label="${esc(label)}" title="${esc(label)}"`)
+const opt = (value, label, selected) =>
+  `<option value="${esc(value)}" ${String(value) === String(selected) ? 'selected' : ''}>${esc(label)}</option>`
+const fmt = (n) => (Number.isFinite(n) ? +n.toFixed(2) : '–')
+const dimensions = (d) => d?.map(fmt).join(' × ') + ' mm'
+const size = (n) => (n >= 1048576 ? fmt(n / 1048576) + ' MB' : n ? Math.ceil(n / 1024) + ' KB' : '')
+const duration = (sec) =>
+  sec == null
+    ? '–'
+    : sec >= 3600
+      ? `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`
+      : sec >= 60
+        ? Math.round(sec / 60) + 'm'
+        : Math.round(sec) + 's'
+const date = (t) =>
+  new Date(t * 1000).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+const params = (obj) => new URLSearchParams(obj).toString()
+const logo = `<img src="/static/mark.svg" width="32" height="32" alt="">Forge<span>Slice</span>`
+const spinner = `<span class="spinner" aria-label="Loading"></span>`
+const tabs = [
+  ['discover', 'compass', 'Discover'],
+  ['library', 'library', 'Library'],
+  ['prepare', 'layers', 'Prepare'],
+  ['jobs', 'history', 'Jobs'],
+  ['live', 'radio', 'Live'],
+]
+const getLS = (k, fallback = '') => {
+  try {
+    return JSON.parse(localStorage.getItem('forge.' + k)) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+const saveLS = (k, v) => {
+  try {
+    localStorage.setItem('forge.' + k, JSON.stringify(v))
+  } catch {}
+}
+let db,
+  route = '',
+  routeId = '',
+  userFilter = 'all',
+  category = '',
+  localQ = '',
+  query = '',
+  source = 'all',
+  searchPage = 1,
+  entries = [],
+  savedSearch = null
+let selected = getLS('printer'),
+  draft = getLS('draft', null),
+  viewer,
+  layerView,
+  status,
+  liveStream = true,
+  layerSeq = 0
+let toastTimer,
+  answer,
+  activeRemote,
+  currentLayer = 0,
+  lastSense = 0,
+  searchSeq = 0,
+  pageCycle = 0,
+  busy = false
+const find = (name, id) => db[name].find((x) => x.id === id)
+const printer = () => find('printers', selected)
+const machine = (id) => find('machines', id) || db.machines[0]
+const defaults = () => Object.fromEntries(Object.entries(db.options).map(([k, v]) => [k, v.default]))
+const dOptions = () => ({ ...defaults(), ...draft.options })
+const navTo = (path) => {
+  if (location.hash === '#' + path) render()
+  else location.hash = path
+}
+const title = (text, side = '') => `<div class="headline"><h1>${esc(text)}</h1>${side}</div>`
+const note = (text, glyph = 'info', cls = '') =>
+  `<div class="note ${cls}">${i(glyph, 18)}<div>${text}</div></div>`
+const empty = (glyph, text, sub, actions = '') =>
+  `<section class="empty">${i(glyph, 38)}<h2>${text}</h2><p>${sub}</p><div class="row center">${actions}</div></section>`
+const uploadBtn = (label = 'Upload file', cls = 'primary') => btn('upload', label, 'upload', cls)
+const formBtn = (label, icon = 'check') =>
+  `<button type="submit" class="primary wide">${i(icon)}${label}</button>`
+const statusLabel = (s) =>
+  ({
+    standby: 'Ready',
+    complete: 'Complete',
+    printing: 'Printing',
+    paused: 'Paused',
+    offline: 'Offline',
+    error: 'Error',
+    shutdown: 'Shutdown',
+    busy: 'Busy',
+    startup: 'Starting',
+    cancelled: 'Cancelled',
+  })[s] || 'Connecting'
+const link = (url, label) =>
+  safeUrl(url)
+    ? `<a class="link" href="${safeUrl(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ${i('arrow-up-right', 16)}</a>`
+    : ''
+function toast(text, error = false) {
+  clearTimeout(toastTimer)
+  const t = $('#toast')
+  t.className = 'show' + (error ? ' err' : '')
+  t.innerHTML = i(error ? 'circle-alert' : 'circle-check') + `<span>${esc(text)}</span>`
+  toastTimer = setTimeout(() => (t.className = ''), error ? 6500 : 3100)
+}
+function report(e) {
+  if (e?.status === 401) {
+    login()
+    return
+  }
+  const msg = e?.message || String(e)
+  if (modal.open) {
+    const problem = $('.problem', modal)
+    if (problem) {
+      problem.innerHTML = note(esc(msg), 'triangle-alert', 'warn')
+      problem.scrollIntoView({ block: 'nearest' })
+      return
+    }
+  }
+  toast(msg, true)
+}
+async function api(path, body, method) {
+  const options = {
+    method: method || (body === undefined ? 'GET' : 'POST'),
+    headers: { 'X-ForgeSlice': '1' },
+    cache: 'no-store',
+  }
+  if (body instanceof FormData) options.body = body
+  else if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json'
+    options.body = JSON.stringify(body)
+  }
+  let res
+  try {
+    res = await fetch('/api/' + path, options)
+  } catch {
+    throw Error('Server unreachable. Check Wi-Fi or your VPN, then check job status before resending.')
+  }
+  const result = await res.json().catch(() => null)
+  if (!res.ok) {
+    const detail = result?.detail
+    const msg = Array.isArray(detail)
+      ? detail.map((x) => x.loc.slice(1).join(' ') + ' ' + x.msg).join(' · ')
+      : detail
+    throw Object.assign(Error(msg || `Server error (${res.status}). Please retry.`), { status: res.status })
+  }
+  return result
+}
+async function refresh() {
+  db = await api('state')
+  if (!printer()) selected = db.printers[0]?.id || ''
+}
+function close() {
+  modal.close()
+  modal.replaceChildren()
+  answer = null
+}
+function sheet(heading, content) {
+  modal.innerHTML = `<div class="handle"></div><div class="sheethead"><h2>${esc(heading)}</h2>${ib('close', 'x', 'Close')}</div>${content}<div class="problem" role="alert"></div>`
+  if (!modal.open) modal.showModal()
+  modal.scrollTop = 0
+}
+function confirmAction(heading, text, ok, fn, cls = 'primary') {
+  sheet(
+    heading,
+    `<p>${esc(text)}</p><div class="row equal">${btn('close', 'Go back') + btn('confirm', ok, '', cls)}</div>`,
+  )
+  answer = fn
+}
+async function task(button, fn) {
+  if (button?.disabled) return
+  if (button) {
+    button.disabled = true
+    button.classList.add('loading')
+  }
+  try {
+    await fn()
+  } catch (e) {
+    report(e)
+  } finally {
+    if (button) {
+      button.disabled = false
+      button.classList.remove('loading')
+    }
+  }
+}
+function login() {
+  clean()
+  db = null
+  if (modal.open) close()
+  header.innerHTML = nav.innerHTML = ''
+  document.body.className = 'login'
+  page.innerHTML = `<form id="login" class="signin"><div class="brand">${logo}</div><div class="still"><img src="/static/gallery/hero.webp" alt="Orange spiral planter"></div><h1>Open your workshop</h1><p>Enter your server access key to continue.</p>
+    <label>Access key<input type="password" autocomplete="current-password" name="password" placeholder="Server access key" required></label>
+    ${formBtn('Sign in', 'arrow-right')}<details><summary>Where is my key?</summary><p>Use your configured ForgeSlice password. On a new installation without a password, look for the first sign-in key in your container log or /data/access-key.</p></details></form>`
+}
+function clean() {
+  viewer?.dispose()
+  viewer = null
+  layerView?.dispose()
+  layerView = null
+  layerSeq++
+  searchSeq++
+  pageCycle++
+  const cam = $('#camera')
+  if (cam) {
+    cam.onerror = null
+    cam.removeAttribute('src')
+  }
+}
+function chrome() {
+  document.body.className = route
+  header.innerHTML = `<div class="top"><a href="#discover" class="brand">${logo}</a>
+  <div class="row">${btn('pick-printer', `<span class="dot"></span><span class="truncate">${esc(printer()?.name || 'Add printer')}</span>${i('chevron-down', 14)}`, '', 'printerpick')}
+  ${ib('settings', 'settings', 'Settings', '', 'icon plain')}</div></div>`
+  nav.innerHTML = tabs
+    .map(
+      ([id, icon, label]) =>
+        `<a href="#${id}" ${(route === 'review' ? 'jobs' : route) === id ? 'aria-current="page"' : ''}>${i(icon, 23)}${label}${id === 'jobs' ? '<b id="qbadge"></b>' : ''}</a>`,
+    )
+    .join('')
+  statusDot()
+  badge()
+}
+function badge() {
+  const el = $('#qbadge')
+  if (el) el.textContent = db.jobs.filter((j) => ['slicing', 'queued'].includes(j.state)).length || ''
+}
+function render() {
+  if (!db) return
+  clean()
+  close()
+  ;[route, routeId] = location.hash.slice(1).split('/')
+  if (![...tabs.map((t) => t[0]), 'review', 'settings'].includes(route)) route = 'discover'
+  chrome()
+  window.scrollTo({ top: 0, behavior: 'instant' })
+  ;({ discover, library, prepare, jobs, review, live, settings })[route]()
+}
+function thumb(m) {
+  const url = safeUrl(m.image)
+  return `<div class="thumbnail">${i('box', 36)}${url ? `<img src="${url}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</div>`
+}
+document.addEventListener(
+  'error',
+  (event) => {
+    if (event.target.matches?.('.thumbnail img')) event.target.remove()
+  },
+  true,
+)
+function cards(items, type) {
+  return items
+    .map((m, j) => {
+      const saved =
+        type === 'local'
+          ? m
+          : db.models.find(
+              (x) => x.provider === (type === 'sample' ? 'sample' : m.provider) && x.source_id === m.id,
+            )
+      const sourceName =
+        type === 'sample' ? m.category : type === 'local' ? m.format : find('providers', m.provider)?.name
+      return `<article class="tile"><button class="tilebody" data-action="${type}" data-v="${esc(type === 'remote' ? j : m.id)}">${thumb(m)}<span class="tilename">${esc(m.title)}</span><span class="tilemeta">${esc(sourceName || 'Model')}${type === 'local' ? ' · ' + size(m.size) : type === 'remote' ? (m.creator ? ' · ' + esc(m.creator) : '') : ' · STL'}</span></button>
+    ${type !== 'remote' ? ib('favorite', 'heart', saved?.favorite ? 'Remove favorite' : 'Save favorite', saved?.id || 'sample:' + m.id, 'favorite' + (saved?.favorite ? ' loved' : '')) : ''}</article>`
+    })
+    .join('')
+}
+function discover() {
+  page.innerHTML =
+    title('Discover', uploadBtn('Import', 'subtle compact')) +
+    `<form class="searchbar" id="search">${i('search', 22)}<input type="search" name="term" value="${esc(query)}" placeholder="Search models or paste a link" aria-label="Search models or paste a link"><button aria-label="Search" type="submit">${i('arrow-right')}</button></form><div id="sources" class="rail"></div><div id="results"></div>`
+  sourcesBar()
+  if (query) doSearch(false)
+  else homePicks()
+}
+function sourcesBar() {
+  $('#sources').innerHTML = [{ id: 'all', name: 'All sites', enabled: true }, ...db.providers]
+    .map((s) =>
+      btn(
+        'source',
+        esc(s.name),
+        s.enabled ? (s.id === 'all' ? 'globe' : '') : 'lock-keyhole',
+        'chip' + (source === s.id ? ' selected' : ''),
+        s.id,
+      ),
+    )
+    .join('')
+}
+function homePicks() {
+  const items = db.samples
+    .filter((m) => m.id !== 'helix')
+    .sort(
+      (a, b) =>
+        ['arc', 'orbit', 'comb', 'loft', 'axis'].indexOf(a.id) -
+        ['arc', 'orbit', 'comb', 'loft', 'axis'].indexOf(b.id),
+    )
+  $('#results').innerHTML =
+    `<button class="hero" data-action="sample" data-v="helix"><div class="pitch"><div class="eyebrow">${i('layers', 14)} FORGESLICE ORIGINAL</div><h2>Helix Planter</h2><p>Spiral flutes, one seamless print.</p><span class="herocta">View model ${i('arrow-right', 16)}</span></div><img src="/static/gallery/hero.webp" alt=""></button>
+  <div class="headline minor"><h2>Starter collection</h2>${btn('collection', 'View all', 'chevron-right', 'link reverse')}</div>
+  <div class="grid">${cards(items, 'sample')}</div>`
+}
+async function doSearch(force = true) {
+  const token = ++searchSeq
+  const area = $('#results')
+  if (!query) {
+    homePicks()
+    return
+  }
+  if (/^https?:\/\//i.test(query)) {
+    homePicks()
+    const url = query
+    query = ''
+    $('#search input').value = ''
+    sheet('Open model', spinner)
+    try {
+      const m = await api('detail?' + params({ url }))
+      if (token === searchSeq && modal.open) remoteDetail(m)
+    } catch (e) {
+      if (modal.open) unsupported(e, url)
+    }
+    return
+  }
+  const key = JSON.stringify([source, query, searchPage])
+  if (!force && savedSearch?.key === key) {
+    entries = savedSearch.results
+    area.innerHTML = savedSearch.html
+    return
+  }
+  entries = []
+  const list = db.providers.filter((p) => p.enabled && (source === 'all' || source === p.id))
+  const results = {},
+    messages = {}
+  const local =
+    source === 'all' && searchPage === 1
+      ? db.samples.filter((m) => (m.title + ' ' + m.category).toLowerCase().includes(query.toLowerCase()))
+      : []
+  let remaining = list.length
+  function paint() {
+    if (token !== searchSeq) return
+    entries = []
+    const sets = list.map((s) => results[s.id] || [])
+    for (let j = 0; j < Math.max(0, ...sets.map((s) => s.length)); j++)
+      for (const set of sets) if (set[j]) entries.push(set[j])
+    const errors = Object.values(messages)
+      .map((m) => note(esc(m), 'info'))
+      .join('')
+    area.innerHTML = `<div class="headline minor"><h2>${entries.length + local.length} results</h2>${remaining ? spinner : btn('clear', 'Clear search', 'x', 'link')}</div>
+    ${
+      remaining
+        ? `<p class="muted">Searching ${esc(
+            list
+              .filter((p) => !results[p.id] && !messages[p.id])
+              .map((p) => p.name)
+              .join(', '),
+          )}…</p>`
+        : ''
+    }
+    ${!remaining && !local.length && !entries.length ? empty('search', 'No matching models', 'Try a shorter search or another source.') : ''}
+    <div class="grid">${cards(local, 'sample') + cards(entries, 'remote')}</div>${errors}
+    <div class="row center pager">${searchPage > 1 ? btn('prev', 'Previous', 'chevron-left') : ''}${entries.length ? btn('next', 'Next page', 'chevron-right', 'reverse') : ''}</div>`
+    if (!remaining) savedSearch = { key, html: area.innerHTML, results: [...entries] }
+  }
+  paint()
+  await Promise.all(
+    list.map(async (s) => {
+      try {
+        results[s.id] = await api('search?' + params({ provider: s.id, q: query, page: searchPage }))
+      } catch (e) {
+        messages[s.id] = s.name + ' · ' + e.message
+      }
+      remaining--
+      paint()
+    }),
+  )
+}
+function unsupported(error, url) {
+  sheet(
+    'Import from Files',
+    note(esc(error.message), 'info') +
+      `<p>Open the site, save the STL or 3MF to Files, then import it here.</p>${link(url, 'Open original')}${uploadBtn('Choose a file', 'primary wide')}`,
+  )
+}
+function remoteDetail(m) {
+  activeRemote = m
+  sheet(
+    m.title,
+    `<div class="media">${thumb(m)}</div><div class="headline minor"><strong>${esc(m.creator || find('providers', m.provider)?.name)}</strong>${link(m.url, 'Original')}</div>
+    ${m.description ? `<p>${esc(m.description)}</p>` : ''}<p>${esc(m.license || 'Review usage rights on the original site.')}</p>
+    ${m.files.length ? `<h3>Choose a file</h3>${m.files.map((f, n) => btn('take-file', `<span class="grow">${esc(f.name)}<small>${size(f.size)}</small></span>${i('download')}`, 'file-box', 'listbtn', n)).join('')}` : note('No directly downloadable STL or 3MF found. Open the original to check available files.')}
+    ${uploadBtn('Import from Files', 'wide')}`,
+  )
+}
+function library() {
+  page.innerHTML =
+    title('Library', uploadBtn('Import', 'compact primary')) +
+    `<div class="searchbar">${i('search')}<input type="search" id="localQ" placeholder="Search your library" aria-label="Search library" value="${esc(localQ)}"></div>
+  <div class="rail" id="filters"></div><div id="localResults"></div>`
+  showLibrary()
+}
+function showLibrary() {
+  const groups = [
+    ['all', 'All models'],
+    ['favorites', 'Favorites'],
+    ['sample', 'Originals'],
+    ['rights', 'License on file'],
+    ...Array.from(new Set(db.models.map((m) => m.category).filter(Boolean))).map((v) => ['category:' + v, v]),
+  ]
+  $('#filters').innerHTML = groups
+    .map(([id, name]) =>
+      btn(
+        'filter',
+        esc(name),
+        id === 'favorites' ? 'heart' : '',
+        'chip' + (userFilter === id ? ' selected' : ''),
+        id,
+      ),
+    )
+    .join('')
+  const sample = userFilter === 'sample'
+  const models = (sample ? db.samples : db.models).filter(
+    (m) =>
+      (userFilter === 'all' ||
+        sample ||
+        (userFilter === 'favorites' && m.favorite) ||
+        (userFilter === 'rights' && m.license) ||
+        userFilter === 'category:' + m.category) &&
+      [m.title, m.notes, m.category, m.creator, m.original, m.license]
+        .join(' ')
+        .toLowerCase()
+        .includes(localQ.toLowerCase()),
+  )
+  $('#localResults').innerHTML = models.length
+    ? `<div class="grid">${cards(models, sample ? 'sample' : 'local')}</div>`
+    : empty(
+        'library',
+        localQ ? 'No matches' : userFilter === 'favorites' ? 'No favorites yet' : 'Make this space yours',
+        'Import an STL or 3MF, or open a design from Discover.',
+        btn('discover', 'Browse models', 'compass', 'primary'),
+      )
+}
+function details(m, isSample) {
+  const file = isSample ? db.models.find((x) => x.provider === 'sample' && x.source_id === m.id) : m
+  sheet(
+    m.title,
+    `<div class="media">${thumb(m)}</div><div class="headline minor"><strong>${esc(m.creator || (isSample ? 'ForgeSlice' : 'Local model'))}</strong>${link(m.url, 'Original')}</div>
+  <p>${esc(m.description || m.notes || m.original)}</p>
+  ${file ? `<p>${dimensions(file.meta.dimensions)} · ${file.format} · ${size(file.size)}</p>` : ''}
+  ${m.license ? `<small>${esc(m.license)}</small>` : ''}
+  <div class="row gap">${btn('open-model', 'Prepare model', 'layers', 'primary grow', file?.id || 'sample:' + m.id)}
+  ${ib('favorite', 'heart', 'Favorite', file?.id || 'sample:' + m.id, 'icon' + (file?.favorite ? ' loved' : ''))}</div>
+  ${file ? `<div class="row equal"><a class="button" href="/api/models/${file.id}/download" download>${i('download')} File</a>${btn('edit-model', 'Edit', 'pencil', '', file.id)}${ib('del-model', 'trash-2', 'Delete model', file.id, 'icon danger')}</div>` : ''}`,
+  )
+}
+async function take(provider, model_id, file_id = '') {
+  const found = db.models.find(
+    (x) => x.provider === provider && x.source_id === model_id && x.source_file === file_id,
+  )
+  if (found) return found
+  const m = await api('import', { provider, model_id, file_id })
+  db.models.unshift(m)
+  return m
+}
+const lookup = async (v) => (v.startsWith('sample:') ? await take('sample', v.slice(7)) : find('models', v))
+function field(label, name, value = '', placeholder = '', type = 'text', extra = '') {
+  return `<label>${label}<input name="${name}" value="${esc(value)}" type="${type}" placeholder="${esc(placeholder)}" ${extra}></label>`
+}
+function editModel(m) {
+  sheet(
+    'Edit model',
+    `<form id="edit-model" data-id="${m.id}">${field('Name', 'title', m.title, '', 'text', 'required maxlength="128"')}${field('Collection', 'category', m.category, 'Workshop', 'text', 'maxlength="50"')}
+  <label>Notes<textarea name="notes" maxlength="1500" rows="3">${esc(m.notes)}</textarea></label>${formBtn('Save changes')}</form>`,
+  )
+}
+
+let spools = []
+const labelSpool = (s) =>
+  '#' +
+  s.id +
+  ' ' +
+  s.name +
+  ' · ' +
+  s.material +
+  (s.remaining == null ? '' : ' · ' + fmt(s.remaining) + ' g left')
+const chooseSpool = async () => {
+  spools = await api('spools')
+  sheet(
+    'Choose a spool',
+    '<p>Applies the spool material, price and preview color. A material change clears temperature and flow overrides. Confirm the profile before slicing.</p>' +
+      spools
+        .map((s) =>
+          btn(
+            'spool',
+            `<span class="swatch" style="background:${s.color}"></span><span class="grow">${esc(labelSpool(s))}</span>${i('chevron-right')}`,
+            '',
+            'listbtn',
+            s.id,
+          ),
+        )
+        .join('') +
+      (!spools.length ? note('No active spools. Add one in Spoolman.') : '') +
+      btn('spool', 'Use manual settings', 'settings-2', 'wide'),
+  )
+}
+function setSpool(v) {
+  const row = spools.find((s) => s.id === Number(v))
+  if (row) {
+    if (!db.options.filament.choices.includes(row.material))
+      throw Error('Set up a matching supported material in Spoolman first.')
+    if (dOptions().filament !== row.material) {
+      for (const k of ['filament_profile', 'temp', 'bed_temp', 'flow', 'max_flow']) delete draft.options[k]
+    }
+    draft.options.filament = row.material
+    draft.options.price = row.price > 0 && row.price <= 1000 ? row.price : 0
+    draft.color = row.color
+  }
+  draft.spool = row?.id || null
+  close()
+  saveDraft()
+  render()
+}
+async function checkSpool(j) {
+  if (!j.spool || !db.spoolman) return
+  const spot = $('#spool-info')
+  try {
+    const row = (await api('spools')).find((s) => s.id === j.spool)
+    const short = row && row.remaining !== null && row.remaining < j.metrics.grams
+    spot.innerHTML = note(
+      !row
+        ? 'Selected spool unavailable. Check loaded filament.'
+        : esc(labelSpool(row)) + (short ? ' · Insufficient material for this plate.' : ''),
+      'cable',
+      short || !row ? 'warn' : '',
+    )
+  } catch (e) {
+    spot.innerHTML = note(esc(e.message), 'triangle-alert', 'warn')
+  }
+}
+async function usageForm(id) {
+  const j = find('jobs', routeId)
+  const choices = await api('spools')
+  if (!choices.length) throw Error('No active spools in Spoolman.')
+  sheet(
+    'Record actual usage',
+    `<form id="usage" data-transfer="${esc(id)}" data-job="${j.id}">
+  <p>This deducts filament in Spoolman. Skip this step if your printer already reports usage. Check the weight for cancelled or failed jobs.</p>
+  <label>Spool<select name="spool" required><option value="">Select a spool</option>${choices.map((x) => opt(x.id, labelSpool(x), j.spool)).join('')}</select></label>
+  ${field('Weight used · g', 'grams', j.metrics.grams, '', 'number', 'min="0.001" step="0.001" max="100000" required')}
+  <label class="tick"><input type="checkbox" required>I checked the actual spool and usage.</label>
+  ${formBtn('Deduct material', 'cable')}</form>`,
+  )
+}
+function startDraft(model, job) {
+  if (!model) throw Error('Source model deleted. Import the original to slice again.')
+  const p = printer()
+  draft = {
+    model: model.id,
+    spool: job?.spool || null,
+    plate: job?.plate || model.meta.plates[0].id,
+    scale: job?.scale || 1,
+    rotate: job?.rotate || [0, 0, 0],
+    machine: job?.machine || p?.machine || getLS('machine', 'k1max'),
+    printer: job?.printer || p?.id || '',
+    options: { ...(job?.options || {}) },
+    color: model.color || '#ff742b',
+  }
+  if (!find('printers', draft.printer)) draft.printer = ''
+  saveDraft()
+  close()
+  navTo('prepare')
+}
+const saveDraft = () => saveLS('draft', draft)
+function optionControl(key) {
+  const meta = db.options[key],
+    value = dOptions()[key]
+  const label = esc(meta.label),
+    attr = `data-option="${key}"`
+  const labelChoice = (x) =>
+    String(x)
+      .replace(/-/g, ' ')
+      .replace(/^./, (c) => c.toUpperCase())
+  if (meta.choices)
+    return `<label>${label}<select ${attr}>${meta.choices.map((v) => opt(v, labelChoice(v), value)).join('')}</select></label>`
+  return `<label>${label}${meta.unit ? ' · ' + esc(meta.unit) : ''}<input type="number" inputmode="decimal" ${attr} min="${meta.min}" max="${meta.max}" step="${meta.step}" value="${esc(value)}" required></label>`
+}
+const optionsGrid = (keys) => `<div class="fields">${keys.split(' ').map(optionControl).join('')}</div>`
+const group = (label, html, icon = 'settings-2', open = false) =>
+  `<details class="panel" ${open ? 'open' : ''}><summary>${i(icon)}${label}${i('chevron-down', 18)}</summary><div class="inside">${html}</div></details>`
+function profileUI() {
+  const profiles = ['machine', 'process', 'filament']
+    .map((t) => {
+      const list = db.profiles.filter((p) => p.type === t)
+      return list.length
+        ? `<label>${t[0].toUpperCase() + t.slice(1)} profile<select data-profile="${t}_profile">${opt('', 'Built-in SimpleAF', draft.options[t + '_profile']) + list.map((m) => opt(m.id, m.name, draft.options[t + '_profile'])).join('')}</select></label>`
+        : ''
+    })
+    .join('')
+  return `${db.presets.length ? `<label>Saved setup<select id="preset"><option value="">Choose a setup</option>${db.presets.map((m) => opt(m.id, m.name, '')).join('')}</select></label>` : ''}${profiles}
+    <p>Import supported values from OrcaSlicer presets. SimpleAF controls the start and end macros.</p>
+    <div class="row equal">${btn('save-preset', 'Save setup', 'save')}${btn('profile', 'Import', 'upload')}</div>`
+}
+function sliceSettings() {
+  const m = find('models', draft.model)
+  const ma = machine(draft.machine)
+  return `<div class="panel pad">
+  <label>Printer <select id="machine">
+    ${db.printers.length ? `<optgroup label="Connected profiles">${db.printers.map((p) => opt(p.id, p.name + ' · ' + machine(p.machine).name, draft.printer)).join('')}</optgroup>` : ''}
+    <optgroup label="Slice without a printer">${db.machines.map((p) => opt(p.id, p.name + ' · SimpleAF', draft.printer ? '' : ma.id)).join('')}</optgroup></select></label>
+    ${m.meta.plates.length > 1 ? `<label>Project plate<select id="plate">${m.meta.plates.map((p) => opt(p.id, p.name, draft.plate)).join('')}</select></label>` : ''}
+    ${db.spoolman ? btn('choose-spool', draft.spool ? 'Spool #' + draft.spool : 'Choose from Spoolman', 'cable', 'wide gap') : ''}
+    ${optionsGrid('filament nozzle layer copies supports infill')}
+  </div>
+  ${group(
+    'Move & scale',
+    `<div class="fields"><label>Scale · %<input id="scale" type="number" inputmode="decimal" required min=".1" max="10000" step=".01" value="${fmt(draft.scale * 100)}"></label>${optionControl('orientation')}</div>
+  <div class="fields triple">${draft.rotate.map((a, j) => `<label>Rotate ${'XYZ'[j]} · °<input type="number" required data-axis="${j}" min="-360" max="360" step="any" value="${a}"></label>`).join('')}</div>
+  <div class="row equal">${btn('fit', 'Fit to bed', 'maximize-2')}${btn('reset-transform', 'Reset', 'rotate-ccw')}</div><p>Orca arranges the final copies and applies auto orientation during slicing. Check the layers before printing.</p>`,
+    'move-3d',
+  )}
+  ${group('Profiles & saved setups', profileUI(), 'bookmark')}
+  ${group('Strength & finish', optionsGrid('pattern walls top bottom seam wall_generator ironing compensation'), 'layers')}
+  ${group('Support & adhesion', optionsGrid('bed_type angle brim brim_width skirt raft'), 'box')}
+  ${group('Filament & speed', `<p>Use 0 for profile defaults. Verify temperatures and flow for your specific spool.</p>${optionsGrid('temp bed_temp flow max_flow speed price')}`, 'thermometer')}
+  ${m.format === '3MF' ? note('3MF geometry only. Colors, modifiers and printer scripts are excluded. This plate uses a single material.') : ''}
+  ${!db.slicer ? note('OrcaSlicer is missing on this server. Check ORCA_BIN.', 'triangle-alert', 'warn') : ''}`
+}
+function prepare() {
+  const m = draft && find('models', draft.model)
+  if (!m) {
+    page.innerHTML =
+      title('Prepare') +
+      empty(
+        'layers',
+        'Choose a model',
+        'Upload an STL or 3MF, or try the calibration cube.',
+        uploadBtn() + btn('open-model', 'Test cube', 'box', '', 'sample:axis'),
+      ) +
+      `<div class="grid">${cards(db.models.slice(0, 8), 'local')}</div>`
+    return
+  }
+  const ma = machine(draft.machine)
+  page.innerHTML =
+    title(m.title, ib('library', 'library', 'Change model')) +
+    `<form id="slice-form" class="studio"><div class="stage">
+    <div class="viewport"><div id="model"></div>
+    <span class="overlay">${ma.width} × ${ma.depth} mm</span>
+    <div class="tools">${ib('view', 'scan-line', 'Fit bed', 'bed') + ib('view', 'box', 'Isometric', 'iso') + ib('view', 'focus', 'Top view', 'top') + ib('view', 'rotate-ccw', 'Reset view', 'reset')}</div>
+    <div class="swatches">${[
+      ...new Set([
+        /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : '#ff742b',
+        '#ff742b',
+        '#347de4',
+        '#57d6ac',
+        '#b891ef',
+        '#e7e2d5',
+        '#555864',
+      ]),
+    ]
+      .slice(0, 6)
+      .map((c) =>
+        btn(
+          'color',
+          '',
+          '',
+          'swatch' + (draft.color === c ? ' active' : ''),
+          c,
+          `style="background:${c}" aria-label="Preview color ${c}"`,
+        ),
+      )
+      .join('')}</div>
+    </div><div class="below"><span id="fitmsg"></span><span id="dims"></span></div>
+    <details class="annotation"><summary>${i('info', 15)} Model notes & gestures</summary><p>Drag to orbit. Pinch to zoom. Use Move & scale to change the actual print.</p>${m.description ? `<p>${esc(m.description)}</p>` : ''}</details>
+    </div><div id="config">${sliceSettings()}</div>
+    <div class="actionbar"><div><small>ORCASLICER</small><strong id="summary"></strong></div><button class="primary" type="submit" id="slice">${i('layers')}Slice plate</button></div>
+    </form>`
+  viewer = mountModel($('#model'), '/api/models/' + m.id + '/preview?' + params({ plate: draft.plate }), {
+    ...ma,
+    scale: draft.scale,
+    rotate: draft.rotate,
+    color: draft.color,
+  })
+  viewer.ready.then(() => {
+    if (route === 'prepare') updateDimensions()
+  })
+  summary()
+}
+function summary() {
+  const opt = dOptions()
+  if ($('#summary')) $('#summary').textContent = opt.filament + ' · ' + opt.layer + ' mm'
+}
+function updateDimensions() {
+  if (!viewer || !$('#dims')) return
+  const d = viewer.bounds()
+  const m = machine(draft.machine)
+  const fits = d && d.every((v, j) => v <= [m.width, m.depth, m.height][j] + 0.001)
+  $('#dims').textContent = d ? dimensions(d) : ''
+  $('#fitmsg').className = fits ? 'good' : 'warntext'
+  $('#fitmsg').innerHTML = fits
+    ? i('circle-check', 15) + 'Fits bed'
+    : d
+      ? 'Outside bed'
+      : 'Preview unavailable'
+  $('#slice').disabled = !db.slicer || (!!d && !fits)
+}
+function transform() {
+  saveDraft()
+  viewer.update({ scale: draft.scale, rotate: draft.rotate, color: draft.color })
+  updateDimensions()
+}
+function updateSetup(open = '') {
+  $('#config').innerHTML = sliceSettings()
+  if (open)
+    for (const d of $$('#config details'))
+      if (d.querySelector('summary').textContent.includes(open)) d.open = true
+  summary()
+  saveDraft()
+}
+async function submitSlice() {
+  const { color, ...body } = draft
+  const j = await api('jobs', body)
+  db.jobs.unshift(j)
+  navTo('review/' + j.id)
+}
+function lastTransfer(j) {
+  const evt = j.history[0]
+  if (!evt) return stateLabel(j.state)
+  if (
+    status?.id === evt.printer &&
+    status.filename === evt.filename &&
+    ['printing', 'paused', 'complete', 'cancelled', 'error'].includes(status.state)
+  )
+    return statusLabel(status.state)
+  return evt.state
+}
+const stateLabel = (s) =>
+  ({ ready: 'Sliced', slicing: 'Slicing', queued: 'Queued', failed: 'Failed', cancelled: 'Cancelled' })[s] ||
+  s
+function jobRows() {
+  if (!db.jobs.length)
+    return empty(
+      'history',
+      'No jobs yet',
+      'Sliced plates and sent files will appear here.',
+      btn('prepare', 'Prepare a model', 'layers', 'primary'),
+    )
+  return db.jobs
+    .map(
+      (j) => `<button class="job" data-action="job" data-v="${j.id}">${thumb(j)}<span class="grow">
+  <strong class="truncate">${esc(j.title)}</strong>
+  <small>${esc(machine(j.machine).name)} · ${esc(j.options.filament || 'PLA')}</small>
+  <small>${date(j.created)}${j.metrics ? ' · ' + duration(j.metrics.time_seconds) : ''}</small>
+  ${j.state === 'slicing' ? progress(j.progress) : ''}</span>
+  <span class="pill ${j.state}">${esc(lastTransfer(j))}</span>${i('chevron-right', 16)}</button>`,
+    )
+    .join('')
+}
+function jobs() {
+  page.innerHTML =
+    title('Jobs', ib('refresh', 'refresh-cw', 'Refresh jobs')) + `<div id="jobs">${jobRows()}</div>`
+}
+const progress = (n) =>
+  `<progress aria-label="Progress" value="${Math.max(0, Math.min(n, 100))}" max="100"></progress>`
+const stat = (icon, label, val) =>
+  `<div class="stat"><small>${i(icon, 15)}${label}</small><strong>${esc(val)}</strong></div>`
+function jobProgress(j) {
+  return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${j.state === 'queued' ? 'Waiting for OrcaSlicer' : 'Slicing plate · ' + j.progress + '%'}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', 'Cancel slice', 'x', '', j.id)}</div>`
+}
+function review() {
+  const j = find('jobs', routeId)
+  if (!j) {
+    navTo('jobs')
+    return
+  }
+  const a = { ...defaults(), ...j.options },
+    stats = j.metrics,
+    ma = machine(j.machine)
+  let html = title(j.title, ib('jobs', 'history', 'All jobs'))
+  const retry = btn('reslice', 'Edit & re-slice', 'layers', '', j.id)
+  const del = ib('del-job', 'trash-2', 'Delete job', j.id, 'icon danger')
+  if (j.state !== 'ready') {
+    page.innerHTML =
+      html +
+      (['queued', 'slicing'].includes(j.state)
+        ? `<div id="waiting">${jobProgress(j)}</div>`
+        : `<div class="panel pad"><h2>${j.state === 'failed' ? 'Slice failed' : 'Slice cancelled'}</h2><p>${esc(j.error || 'Your original model is still in the library.')}</p><div class="row">${retry + del}</div></div>`)
+    return
+  }
+  const e = stats.effective
+  const printerList = db.printers.filter((p) => p.machine === j.machine)
+  const target =
+    printerList.find((p) => p.id === j.printer) ||
+    printerList.find((p) => p.id === selected) ||
+    printerList[0]
+  page.innerHTML =
+    html +
+    `<div class="studio"><div class="stage">
+  <div class="viewport layer"><div id="layer"></div><span id="z" class="overlay">Toolpath</span><div class="tools">${ib('view', 'scan-line', 'Fit bed', 'bed') + ib('view', 'rotate-ccw', 'Reset view', 'reset')}</div></div>
+  <div class="below"><strong id="level"></strong><span id="layerhint">Extrusion paths</span></div>
+  <div class="row scrub">${ib('step', 'minus', 'Previous layer', -1)}<input type="range" min="1" max="${stats.layers}" step="1" value="1" id="slider" aria-label="Layer">${ib('step', 'plus', 'Next layer', 1)}</div>
+  </div>
+  <div><div class="stats">${stat('clock', 'Print time', duration(stats.time_seconds)) + stat('cable', 'Material', fmt(stats.grams) + ' g') + stat('coins', 'Cost', '$' + Number(stats.cost).toFixed(2))}</div>
+  <section class="panel pad"><div class="headline minor"><h2>Plate summary</h2><span class="pill ready">Sliced</span></div>
+  ${pairs([
+    ['Printer', ma.name],
+    ['Material', a.filament + ' · ' + fmt(stats.filament_mm / 1000) + ' m'],
+    ['Nozzle', a.nozzle + ' mm'],
+    ['Layer height', a.layer + ' mm'],
+    ['Infill', a.infill + '% · ' + (a.infill === 100 ? 'rectilinear' : a.pattern)],
+    ['Support', a.supports],
+    ['Copies', a.copies],
+    ...(e
+      ? [
+          ['First layer', e.first_temp + ' °C / ' + e.first_bed_temp + ' °C'],
+          ['Nozzle / bed', e.temp + ' °C / ' + e.bed_temp + ' °C'],
+        ]
+      : []),
+  ])}
+  </section>
+  ${stats.warnings.map((w) => note(esc(w), 'triangle-alert', 'warn')).join('')}
+  <div class="row equal gap">${retry}<a class="button" href="/api/jobs/${j.id}/download" download>${i('download')} G-code</a>${del}</div>
+  <div id="spool-info"></div>
+  ${j.history.length ? group('Transfer history', j.history.map((h) => pairs([[date(h.at), h.name + ' · ' + h.state]]) + (h.usage ? note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + (h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : '')) : db.spoolman && ['uploaded', 'started'].includes(h.state) ? btn('usage', 'Record usage', 'cable', 'wide', h.request_id) : '')).join(''), 'history', true) : ''}
+  ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : note('Add a matching ' + ma.name + ' to send this file.')}
+  <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
+  </div></div>`
+  layerView = mountLayer($('#layer'), ma)
+  loadLayer(0)
+  checkSpool(j)
+}
+function pairs(rows) {
+  return `<dl>${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`
+}
+let layerTimer
+function loadLayer(n) {
+  const j = find('jobs', routeId)
+  if (!layerView || !j) return
+  const seq = ++layerSeq
+  currentLayer = Math.max(0, Math.min(j.metrics.layers - 1, n))
+  $('#slider').value = currentLayer + 1
+  $('#level').textContent = `Layer ${currentLayer + 1} / ${j.metrics.layers}`
+  $('#z').textContent = 'Loading…'
+  clearTimeout(layerTimer)
+  layerTimer = setTimeout(async () => {
+    try {
+      const payload = await api('jobs/' + j.id + '/layer?n=' + currentLayer)
+      if (seq !== layerSeq) return
+      layerView.update(payload)
+      $('#z').textContent = 'Z ' + fmt(payload.z) + ' mm'
+      $('#layerhint').textContent = payload.simplified ? 'Sampled paths' : 'Extrusion paths'
+    } catch (e) {
+      if (seq === layerSeq) {
+        $('#z').textContent = 'Preview failed'
+        report(e)
+      }
+    }
+  }, 85)
+}
+function transfer(start) {
+  const p = find('printers', $('#destination').value),
+    j = find('jobs', routeId),
+    a = { ...defaults(), ...j.options }
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) =>
+    n.toString(16).padStart(2, '0'),
+  ).join('')
+  sheet(
+    start ? 'Start printing?' : 'Upload only',
+    `<p>${start ? 'The printer will heat and move after confirmation.' : 'Send the G-code to this printer without starting it.'}</p>
+  ${pairs([
+    ['Printer', p.name],
+    ['Machine', machine(p.machine).name],
+    ['Model', j.title],
+    ['Filament', a.filament + ' · ' + fmt(j.metrics.grams) + ' g'],
+    ['Nozzle', a.nozzle + ' mm'],
+    ['Time', duration(j.metrics.time_seconds)],
+  ])}
+  <form id="transfer">${
+    start
+      ? `<label class="tick"><input type="checkbox" required name="bed">The build plate is clear and ready.</label>
+  <label class="tick"><input type="checkbox" required name="checked">I checked the preview, nozzle and loaded filament.</label>`
+      : ''
+  }
+  ${formBtn(start ? 'Start print' : 'Upload G-code', start ? 'printer' : 'upload')}</form>`,
+  )
+  const form = $('#transfer')
+  if (start) {
+    const ready = () => {
+      $('button', form).disabled = !form.checkValidity()
+    }
+    form.addEventListener('change', ready)
+    ready()
+  }
+  answer = async (form) => {
+    const fields = new FormData(form)
+    const result = await api('jobs/' + j.id + '/send', {
+      printer: p.id,
+      revision: p.revision,
+      start,
+      request_id: token,
+      bed_clear: fields.has('bed'),
+      profile_checked: fields.has('checked'),
+    })
+    const newest = find('jobs', j.id)
+    pageCycle++
+    if (newest) newest.history = [result, ...newest.history.filter((h) => h.request_id !== token)]
+    close()
+    choosePrinter(p.id)
+    if (start) navTo('live')
+    else render()
+    toast(start ? 'Print started' : 'Uploaded. The printer has not started.')
+  }
+}
+
+function choosePrinter(id) {
+  selected = id
+  saveLS('printer', id)
+  lastSense = 0
+  status = null
+  if (route === 'prepare' && draft && printer()) {
+    draft.machine = printer().machine
+    draft.printer = id
+    saveDraft()
+  }
+  sense()
+}
+function pickPrinter() {
+  if (!db.printers.length) {
+    printerForm()
+    return
+  }
+  sheet(
+    'Select printer',
+    db.printers
+      .map((p) =>
+        btn(
+          'choose-printer',
+          `<span class="grow">${esc(p.name)}<small>${machine(p.machine).name} · SimpleAF</small></span>${i(selected === p.id ? 'check' : 'chevron-right')}`,
+          'printer',
+          'listbtn',
+          p.id,
+        ),
+      )
+      .join('') + btn('add-printer', 'Add another printer', 'plus', 'wide'),
+  )
+}
+function printerForm(id = '', mid = '') {
+  const p = find('printers', id) || { machine: mid || draft?.machine || 'k1max' }
+  sheet(
+    id ? 'Edit printer' : 'Add printer',
+    `<form id="printer" data-id="${id}">
+    ${field('Printer name', 'name', p.name || machine(p.machine).name.replace('Creality ', ''), 'Workshop K1 Max', 'text', 'maxlength="60" required')}
+    <label>SimpleAF machine<select name="machine">${db.machines.map((m) => opt(m.id, m.name, p.machine)).join('')}</select></label>
+    ${field('Moonraker URL', 'url', p.url, 'http://192.168.1.50:7125', 'url', 'autocapitalize="none" required')}
+    <small>Use the printer’s LAN address and Moonraker port. The server must be able to reach it.</small>
+    ${field('API key · optional', 'api_key', '', p.has_key ? 'Saved · leave blank to keep' : 'If required by Moonraker', 'password', 'autocomplete="new-password"')}
+    ${p.has_key ? ' <label class="tick"><input type="checkbox" name="clear">Remove saved key</label>' : ''}
+    ${group(
+      'Camera settings',
+      `<p>Leave empty for webcam discovery, or enter complete MJPEG and JPEG URLs.</p>
+    ${field('Live stream URL', 'camera_url', p.camera_url, 'http://printer/webcam/?action=stream', 'url')}${field('Snapshot URL', 'snapshot_url', p.snapshot_url, 'http://printer/webcam/?action=snapshot', 'url')}`,
+      'camera',
+    )}
+    ${formBtn('Save printer', 'printer')}${id ? btn('del-printer', 'Remove printer', 'trash-2', 'wide danger', id) : ''}</form>`,
+  )
+}
+function statusDot() {
+  const dot = $('.dot')
+  if (dot)
+    dot.className =
+      'dot ' +
+      (status?.online
+        ? status.ready
+          ? 'online'
+          : status.state === 'printing'
+            ? 'printing'
+            : 'busy'
+        : printer()
+          ? 'offline'
+          : '')
+}
+function live() {
+  const p = printer()
+  page.innerHTML =
+    title('Live', p ? btn('edit-printer', 'Configure', 'settings-2', 'compact', p.id) : '') +
+    (p
+      ? `<div class="studio"><div class="stage"><div id="feed" class="feed"></div><div class="headline minor"><h2>${esc(p.name)}</h2>${btn('pick-printer', 'Switch', 'chevron-down', 'link reverse')}</div>
+    <p class="annotation">${machine(p.machine).name} · SimpleAF</p></div>
+    <div id="sensors">${spinner}</div></div>`
+      : empty(
+          'radio',
+          'Connect your K1',
+          'Add a SimpleAF printer to see its camera, temperatures and job progress.',
+          btn('add-printer', 'Add printer', 'plus', 'primary'),
+        ))
+  if (p) {
+    if (status?.id === p.id) drawStatus()
+    lastSense = 0
+    sense()
+  }
+}
+let sensing = '',
+  camTimer
+function feed(force = false) {
+  const el = $('#feed')
+  if (!el) return
+  const p = printer()
+  const key = p.id + '-' + status.camera + '-' + liveStream
+  if (!force && el.dataset.key === key) return
+  clearTimeout(camTimer)
+  el.dataset.key = key
+  if (!status.camera) {
+    el.innerHTML = `<div>${i('video-off', 30)}<p>Camera unavailable</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
+    return
+  }
+  el.innerHTML = `<img id="camera" alt="Live printer camera"><span class="livepill">${liveStream ? 'LIVE' : 'STILLS'}</span>
+    <div class="camtools">${ib('reload-cam', 'refresh-cw', 'Reconnect') + ib('toggle-cam', liveStream ? 'camera' : 'video', liveStream ? 'Use snapshots' : 'Live stream') + ib('full-cam', 'expand', 'Expand camera')}</div>`
+  const img = $('#camera')
+  const reload = () => {
+    if (!img.isConnected || document.hidden) return
+    img.src = `/api/printers/${p.id}/camera?snapshot=${!liveStream}&t=${Date.now()}`
+  }
+  img.onerror = () => {
+    if (!img.isConnected) return
+    if (liveStream) {
+      liveStream = false
+      feed(true)
+    } else
+      el.innerHTML = `<div>${i('video-off', 30)}<p>Couldn’t load the feed.</p>${btn('reload-cam', 'Reconnect', 'refresh-cw', 'compact')}</div>`
+  }
+  if (!liveStream)
+    img.onload = () => {
+      camTimer = setTimeout(reload, 1600)
+    }
+  reload()
+}
+function drawStatus() {
+  const s = status
+  if (!$('#sensors') || !s || s.id !== selected) return
+  feed()
+  const active = ['printing', 'paused'].includes(s.state)
+  const temp = (v, target) =>
+    v == null ? '–' : Math.round(v) + '°' + (target ? ' / ' + Math.round(target) + '°' : '')
+  const file = db.jobs.find((j) => j.history.some((h) => h.filename === s.filename))?.title || s.filename
+  $('#sensors').innerHTML =
+    `<section class="panel pad"><div class="headline minor"><span class="pill ${s.ready ? 'ready' : esc(s.state)}">${s.ready ? 'Ready' : statusLabel(s.state)}</span>${ib('sync', 'refresh-cw', 'Refresh status', '', 'icon plain')}</div>
+    ${s.monitor?.message ? note(esc(s.monitor.message), 'eye', s.monitor.alert ? 'warn' : '') : ''}
+    ${s.monitor?.delivery_error ? note(esc(s.monitor.delivery_error), 'bell', 'warn') : ''}
+    ${s.message ? note(esc(s.message), 'info', s.online ? '' : 'warn') : ''}
+    ${file ? `<h3 class="filename">${esc(file)}</h3>${progress(s.progress * 100)}<div class="below"><strong>${Math.round(s.progress * 100)}%</strong><span>${s.layer ? 'Layer ' + s.layer + (s.layers ? ' / ' + s.layers : '') : duration(s.elapsed)}</span><span>${s.eta != null ? duration(s.eta) + ' left' : ''}</span></div>` : ''}
+    ${active ? `<div class="row equal gap">${s.state === 'paused' ? btn('control', 'Resume', 'play', 'primary', 'resume') : btn('control', 'Pause', 'pause', '', 'pause')}${btn('control', 'Cancel', 'square', 'danger', 'cancel')}</div>` : ''}
+    </section>
+    ${
+      s.online
+        ? `<div class="stats">${stat('thermometer', 'Nozzle', temp(s.nozzle, s.nozzle_target)) + stat('layers', 'Bed', temp(s.bed, s.bed_target)) + stat('box', 'Chamber', temp(s.chamber))}</div>
+    <div class="panel pad">${pairs([
+      ['Fan', s.fan + '%'],
+      ['Speed', s.speed + '%'],
+      ['Elapsed', duration(s.elapsed)],
+      ['In printer queue', s.queue],
+    ])}
+    <div class="row equal gap">${s.light !== null ? btn('light', s.light ? 'Light off' : 'Light on', 'lightbulb') : ''}${active ? btn('speed', 'Speed', 'gauge') : ''}</div></div>
+    ${btn('control', 'Emergency stop', 'octagon-alert', 'wide danger', 'emergency_stop')}`
+        : ''
+    }`
+}
+async function sense() {
+  if (!db || !selected || sensing === selected || document.hidden) return
+  const id = selected
+  sensing = id
+  lastSense = Date.now()
+  try {
+    const result = await api('printers/' + id + '/status')
+    if (id === selected && db) {
+      status = result
+      statusDot()
+      if (route === 'live') drawStatus()
+    }
+  } catch (e) {
+    if (e.status === 401) {
+      login()
+      return
+    }
+    if (id === selected) {
+      status = null
+      statusDot()
+      if ($('#sensors'))
+        $('#sensors').innerHTML = note('Printer status unavailable. Reconnecting…', 'wifi-off', 'warn')
+      if ($('#feed')) {
+        $('#feed').dataset.key = ''
+        $('#feed').innerHTML = 'Feed disconnected'
+      }
+    }
+  } finally {
+    if (sensing === id) sensing = ''
+  }
+}
+async function control(
+  action,
+  params = {},
+  confirmed = false,
+  id = selected,
+  revision = printer()?.revision,
+) {
+  if (id !== selected || printer()?.revision !== revision)
+    throw Error('Printer selection changed. Check the Live tab.')
+  await api('printers/' + id + '/control', { action, params, confirmed, revision })
+  close()
+  toast('Command sent')
+  sense()
+}
+function settings() {
+  page.innerHTML =
+    title('Settings', ib('back', 'x', 'Close settings')) +
+    `<div class="settingsgrid"><div><div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
+    <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id)).join('') || btn('add-printer', 'Connect a SimpleAF printer', 'printer', 'listbtn')}</section>
+    <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
+    <section class="panel pad"><h3>Printer, process & filament profiles</h3><p>Import JSON or a preset bundle from OrcaSlicer. Only supported values are applied. Custom G-code is excluded.</p>${btn('profile', 'Import profiles', 'upload', 'wide')}
+    ${db.profiles.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}<small>${esc(p.type)} · ${p.fields.length} settings</small></span>${ib('del-profile', 'trash-2', 'Delete profile', p.id)}</div>`).join('')}
+    ${db.presets.length ? '<h3 class="gap">Saved setups</h3>' : ''}
+    ${db.presets.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}</span>${ib('del-preset', 'trash-2', 'Delete setup', p.id)}</div>`).join('')}</section></div>
+    <div><div class="headline minor"><h2>Search sources</h2></div><section class="panel pad">${db.providers.map((s) => `<div class="divided"><div class="row"><strong class="grow">${esc(s.name)}</strong><span class="pill ${s.enabled ? 'ready' : ''}">${s.enabled ? 'Enabled' : 'Setup needed'}</span></div><p>${esc(s.hint)}</p></div>`).join('')}</section>
+    ${group(
+      'Connections',
+      pairs([
+        ['Spoolman', db.spoolman ? 'Configured' : 'Off'],
+        ['Discord alerts', db.monitor.discord ? 'Configured' : 'Off'],
+        ['Obico camera checks', db.monitor.obico ? 'Configured' : 'Off'],
+      ]) +
+        db.monitor.issues.map((e) => note(esc(e), 'info', 'warn')).join('') +
+        '<p>Configure these optional services on the server. Camera checks issue alerts only. Spool usage is recorded manually in transfer history.</p>',
+      'bell',
+    )}
+    ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.1.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
+}
+function confirmDelete(kind, id, noun, more = '') {
+  confirmAction(
+    'Delete ' + noun + '?',
+    'This removes the ' + noun + ' from this server. ' + more,
+    'Delete',
+    async () => {
+      await api(kind + '/' + id, undefined, 'DELETE')
+      close()
+      await refresh()
+      if (kind === 'jobs' && route === 'review') navTo('jobs')
+      else render()
+    },
+    'danger',
+  )
+}
+const actions = {
+  usage: usageForm,
+  spool: setSpool,
+  'choose-spool': chooseSpool,
+  close,
+  confirm: () => answer(),
+  settings: () => navTo('settings'),
+  back: () => (history.length > 1 ? history.back() : navTo('discover')),
+  discover: () => navTo('discover'),
+  library: () => navTo('library'),
+  jobs: () => navTo('jobs'),
+  prepare: () => navTo('prepare'),
+  collection: () => {
+    localQ = ''
+    userFilter = 'sample'
+    navTo('library')
+  },
+  filter: (v) => {
+    userFilter = v
+    showLibrary()
+  },
+  upload: () => $('#upload').click(),
+  profile: () => $('#profile').click(),
+  source: (v) => {
+    const s = find('providers', v)
+    if (s && !s.enabled) {
+      sheet(s.name, note(esc(s.hint)) + btn('settings', 'Open settings', 'settings', 'wide'))
+      return
+    }
+    source = v
+    searchPage = 1
+    sourcesBar()
+    query = $('#search input').value.trim()
+    if (query) doSearch()
+    else $('#search input').focus()
+  },
+  clear: () => {
+    query = ''
+    searchPage = 1
+    $('#search input').value = ''
+    searchSeq++
+    homePicks()
+  },
+  next: () => {
+    searchPage++
+    window.scrollTo(0, 0)
+    doSearch()
+  },
+  prev: () => {
+    searchPage--
+    window.scrollTo(0, 0)
+    doSearch()
+  },
+  sample: (v) => details(find('samples', v), true),
+  local: (v) => details(find('models', v), false),
+  remote: async (v) => {
+    const m = entries[v]
+    sheet(m.title, spinner)
+    try {
+      const detail = await api('detail?' + params({ provider: m.provider, model_id: m.id }))
+      if (modal.open) remoteDetail(detail)
+    } catch (e) {
+      if (modal.open) unsupported(e, m.url)
+    }
+  },
+  'take-file': async (v) => {
+    const r = activeRemote
+    const m = await take(r.provider, r.id, r.files[v].id)
+    if (modal.open) startDraft(m)
+  },
+  favorite: async (v) => {
+    const m = await lookup(v)
+    Object.assign(m, await api('models/' + m.id, { favorite: !m.favorite }, 'PATCH'))
+    const y = scrollY
+    if (modal.open) close()
+    if (route === 'library') showLibrary()
+    else if (route === 'discover') discover()
+    window.scrollTo(0, y)
+    toast(m.favorite ? 'Saved to favorites' : 'Removed from favorites')
+  },
+  'edit-model': (v) => editModel(find('models', v)),
+  'del-model': (v) => confirmDelete('models', v, 'model', 'Finished G-code will be retained.'),
+  'open-model': async (v) => startDraft(await lookup(v)),
+  view: (v) => {
+    const h = viewer || layerView
+    if (v === 'bed') h.fitBed()
+    else if (v === 'reset') h.reset()
+    else h.view(v)
+  },
+  color: (v, el) => {
+    draft.color = v
+    $$('.swatch').forEach((b) => b.classList.toggle('active', el === b))
+    transform()
+  },
+  'reset-transform': () => {
+    draft.scale = 1
+    draft.rotate = [0, 0, 0]
+    draft.options.orientation = 'as-placed'
+    updateSetup('Move')
+    transform()
+  },
+  fit: () => {
+    const d = viewer.bounds(),
+      m = machine(draft.machine)
+    if (!d) throw Error('Wait for the preview.')
+    draft.scale = Math.min(
+      100,
+      Math.floor(
+        draft.scale * Math.min((m.width - 6) / d[0], (m.depth - 6) / d[1], (m.height - 1) / d[2]) * 10000,
+      ) / 10000,
+    )
+    updateSetup('Move')
+    transform()
+  },
+  'save-preset': () =>
+    sheet(
+      'Save current setup',
+      `<form id="save-preset">${field('Name', 'name', '', 'Everyday PLA', 'text', 'required maxlength="60"')}<p>Includes print settings and selected profiles. Model size and orientation stay with the model.</p>${formBtn('Save setup')}</form>`,
+    ),
+  'del-profile': (v) =>
+    confirmDelete('profiles', v, 'profile', 'Saved setups referencing it will need a replacement.'),
+  'del-preset': (v) => confirmDelete('presets', v, 'setup'),
+  job: (v) => navTo('review/' + v),
+  'cancel-slice': async (v) => {
+    await api('jobs/' + v + '/cancel', {})
+    await refresh()
+    render()
+  },
+  'del-job': (v) => confirmDelete('jobs', v, 'slice', 'Printer-side files are unaffected.'),
+  reslice: (v) => {
+    const j = find('jobs', v)
+    startDraft(find('models', j.model), j)
+  },
+  transfer: (v) => transfer(v === 'start'),
+  step: (v) => loadLayer(currentLayer + Number(v)),
+  refresh: async () => {
+    await refresh()
+    render()
+  },
+  'pick-printer': pickPrinter,
+  'choose-printer': (v) => {
+    close()
+    choosePrinter(v)
+    render()
+  },
+  'add-printer': (v) => printerForm('', v),
+  'edit-printer': (v) => printerForm(v),
+  'del-printer': (v) => confirmDelete('printers', v, 'printer connection'),
+  light: () => control('light', { on: !status.light }),
+  speed: () =>
+    sheet(
+      'Print speed',
+      `<form id="speed">${field('Speed multiplier · %', 'percent', status.speed, '', 'number', 'min="10" max="150" required')}<p>Adjust within the verified limits of your material and machine.</p>${formBtn('Apply speed')}</form>`,
+    ),
+  control: (v) => {
+    if (v === 'pause') return control(v)
+    const { id, revision, name } = printer()
+    const [label, msg] = {
+      cancel: ['Cancel print', 'The current print will stop.'],
+      resume: ['Resume print', 'The machine will resume motion.'],
+      emergency_stop: [
+        'Emergency stop',
+        'Klipper will shut down immediately. A firmware restart will be required.',
+      ],
+    }[v]
+    confirmAction(
+      label + '?',
+      name + ' · ' + msg,
+      label,
+      () => control(v, {}, true, id, revision),
+      v === 'resume' ? 'primary' : 'danger',
+    )
+  },
+  sync: sense,
+  'toggle-cam': () => {
+    liveStream = !liveStream
+    feed(true)
+  },
+  'reload-cam': () => {
+    liveStream = true
+    feed(true)
+  },
+  'full-cam': () => $('#feed').classList.toggle('full'),
+  logout: async () => {
+    await api('logout', {})
+    saveLS('draft', null)
+    draft = null
+    selected = ''
+    status = null
+    query = ''
+    entries = []
+    savedSearch = null
+    login()
+  },
+}
+document.addEventListener('click', (e) => {
+  const button = e.target.closest('button[data-action]')
+  if (button) {
+    e.preventDefault()
+    task(button, () => actions[button.dataset.action](button.dataset.v, button))
+  }
+  if (e.target === modal) {
+    const rect = modal.getBoundingClientRect()
+    if (e.clientY < rect.top || e.clientX < rect.left || e.clientX > rect.right || e.clientY > rect.bottom)
+      close()
+  }
+})
+document.addEventListener('submit', (e) => {
+  e.preventDefault()
+  const form = e.target,
+    body = Object.fromEntries(new FormData(form))
+  task(e.submitter, async () => {
+    switch (form.id) {
+      case 'login':
+        await api('login', body)
+        await refresh()
+        render()
+        sense()
+        break
+      case 'search':
+        query = body.term.trim()
+        searchPage = 1
+        document.activeElement?.blur()
+        await doSearch()
+        break
+      case 'edit-model':
+        await api('models/' + form.dataset.id, body, 'PATCH')
+        await refresh()
+        render()
+        break
+      case 'slice-form':
+        await submitSlice()
+        break
+      case 'save-preset':
+        db.presets.unshift(await api('presets', { name: body.name, options: dOptions() }))
+        close()
+        updateSetup('Profiles')
+        toast('Setup saved')
+        break
+      case 'transfer':
+        await answer(form)
+        break
+      case 'printer': {
+        if (!body.api_key && !body.clear) delete body.api_key
+        delete body.clear
+        const p = await api('printers', { ...body, id: form.dataset.id })
+        await refresh()
+        choosePrinter(p.id)
+        close()
+        if (['review', 'prepare'].includes(route)) render()
+        else navTo('live')
+        break
+      }
+      case 'usage': {
+        try {
+          await api('jobs/' + form.dataset.job + '/usage', {
+            spool: Number(body.spool),
+            grams: Number(body.grams),
+            transfer: form.dataset.transfer,
+            confirmed: true,
+          })
+        } finally {
+          close()
+          await refresh()
+          render()
+        }
+        toast('Spool updated')
+        break
+      }
+      case 'speed':
+        await control('speed', { percent: Number(body.percent) })
+        break
+    }
+  })
+})
+async function uploadFile(el) {
+  if (!el.files.length || busy) return
+  busy = true
+  const isModel = el.id === 'upload'
+  const f = el.files[0]
+  el.value = ''
+  try {
+    if (f.size > (isModel ? 80 : 10) * 1024 * 1024)
+      throw Error('File too large. The limit is ' + (isModel ? '80' : '10') + ' MB.')
+    const form = new FormData()
+    form.append('file', f)
+    sheet('Importing', spinner + `<p>${esc(f.name)}</p>`)
+    const m = await api(isModel ? 'upload' : 'profiles', form)
+    if (isModel) {
+      db.models.unshift(m)
+      if (modal.open) startDraft(m)
+    } else {
+      await refresh()
+      close()
+      if (route === 'prepare') updateSetup('Profiles')
+      else render()
+      toast('Imported ' + m.length + ' profiles')
+    }
+  } catch (e) {
+    if (modal.open) close()
+    report(e)
+  } finally {
+    busy = false
+  }
+}
+document.addEventListener('input', (e) => {
+  const el = e.target
+  if (el.id === 'slider') loadLayer(Number(el.value) - 1)
+  if (el.id === 'localQ') {
+    localQ = el.value
+    showLibrary()
+  }
+  if (el.matches('#search input') && !el.value) actions.clear()
+})
+document.addEventListener('change', (e) => {
+  const el = e.target
+  if (el.id === 'upload' || el.id === 'profile') {
+    uploadFile(el)
+    return
+  }
+  if (!draft || route !== 'prepare' || !el.closest('#slice-form')) return
+  const { axis, option, profile } = el.dataset
+  if (el.id === 'machine') {
+    const p = find('printers', el.value)
+    draft.printer = p?.id || ''
+    draft.machine = p?.machine || el.value
+    if (p) choosePrinter(p.id)
+    saveLS('machine', draft.machine)
+    saveDraft()
+    render()
+  } else if (el.id === 'plate') {
+    draft.plate = el.value
+    saveDraft()
+    render()
+  } else if (el.id === 'scale' && el.validity.valid) {
+    draft.scale = +el.value / 100
+    transform()
+  } else if (axis !== undefined && el.validity.valid) {
+    draft.rotate[+axis] = +el.value
+    transform()
+  } else if (el.id === 'preset' && el.value) {
+    draft.spool = null
+    draft.options = { ...find('presets', el.value).options }
+    updateSetup('Profiles')
+  } else if (profile) {
+    const preset = find('profiles', el.value)
+    if (profile === 'filament_profile') draft.spool = null
+    if (preset) Object.assign(draft.options, preset.defaults, { [profile]: el.value })
+    else delete draft.options[profile]
+    updateSetup('Profiles')
+  } else if (option && el.validity.valid) {
+    if (option === 'filament') {
+      draft.spool = null
+      for (const k of ['filament_profile', 'temp', 'bed_temp', 'flow', 'max_flow', 'price'])
+        delete draft.options[k]
+    }
+    const meta = db.options[option]
+    draft.options[option] = typeof meta.default === 'number' ? +el.value : el.value
+    saveDraft()
+    summary()
+    if (option === 'filament') updateSetup()
+  }
+})
+async function poll() {
+  if (!db || document.hidden) return
+  if (Date.now() - lastSense > (route === 'live' ? 2100 : 18000)) sense()
+  if (route !== 'jobs' && !db.jobs.some((j) => ['queued', 'slicing'].includes(j.state))) return
+  const cycle = pageCycle,
+    prev = find('jobs', routeId)
+  try {
+    const items = await api('jobs')
+    if (cycle !== pageCycle || !db) return
+    db.jobs = items
+    badge()
+    if (route === 'jobs' && $('#jobs')) $('#jobs').innerHTML = jobRows()
+    if (route === 'review') {
+      const job = find('jobs', routeId)
+      if (prev?.state !== job?.state) render()
+      else if ($('#waiting') && job) $('#waiting').innerHTML = jobProgress(job)
+    }
+  } catch (e) {
+    if (e.status === 401) login()
+  }
+}
+addEventListener('hashchange', render)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    const c = $('#camera')
+    if (c) {
+      c.onerror = null
+      c.removeAttribute('src')
+    }
+  } else if (db) {
+    lastSense = 0
+    poll()
+    if (route === 'live' && status) feed(true)
+  }
+})
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('#feed')?.classList.remove('full')
+})
+addEventListener('online', () => {
+  if (!db) boot()
+  else poll()
+})
+async function boot() {
+  try {
+    await refresh()
+    render()
+    sense()
+  } catch (e) {
+    if (e.status === 401) login()
+    else
+      page.innerHTML = empty(
+        'wifi-off',
+        'Server unavailable',
+        esc(e.message),
+        btn('refresh', 'Retry', 'refresh-cw'),
+      )
+  }
+}
+setInterval(poll, 1250)
+if ('serviceWorker' in navigator && isSecureContext)
+  navigator.serviceWorker.register('/sw.js').catch(() => {})
+boot()

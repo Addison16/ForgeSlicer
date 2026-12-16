@@ -1,0 +1,68 @@
+[
+  {
+    "id": "helix",
+    "title": "Helix Planter",
+    "description": "A spiral cachepot with 22 raised flutes. Use a nursery pot and saucer inside. The base has no drainage hole.",
+    "category": "Home",
+    "color": "#ff6624",
+    "creator": "ForgeSlice",
+    "license": "CC0",
+    "filename": "helix.stl",
+    "image": "/static/gallery/helix.webp"
+  },
+  {
+    "id": "axis",
+    "title": "XYZ Test Cube",
+    "description": "A 20 mm block with recessed axis labels. Print at 100% scale and measure across the flat faces to check dimensional accuracy.",
+    "category": "Calibration",
+    "color": "#ffb929",
+    "creator": "ForgeSlice",
+    "license": "CC0",
+    "filename": "axis.stl",
+    "image": "/static/gallery/axis.webp"
+  },
+  {
+    "id": "arc",
+    "title": "Arc Phone Stand",
+    "description": "A curved desktop stand for phones up to 12.5 mm thick. Print on its side as supplied, then turn the flat foot downward.",
+    "category": "Desk",
+    "color": "#327bf8",
+    "creator": "ForgeSlice",
+    "license": "CC0",
+    "filename": "arc.stl",
+    "image": "/static/gallery/arc.webp"
+  },
+  {
+    "id": "orbit",
+    "title": "Orbit Box",
+    "description": "A two-piece box with a diamond grip and lift-off lid. Both pieces print together. The slip fit has 0.35 mm radial clearance.",
+    "category": "Storage",
+    "color": "#b18aff",
+    "creator": "ForgeSlice",
+    "license": "CC0",
+    "filename": "orbit.stl",
+    "image": "/static/gallery/orbit.webp"
+  },
+  {
+    "id": "comb",
+    "title": "Cable Comb",
+    "description": "A five-slot organizer for cords up to 4.5 mm across. Print on the supplied end face, then turn the slots upward.",
+    "category": "Desk",
+    "color": "#47dabb",
+    "creator": "ForgeSlice",
+    "license": "CC0",
+    "filename": "comb.stl",
+    "image": "/static/gallery/comb.webp"
+  },
+  {
+    "id": "loft",
+    "title": "Loft Organizer",
+    "description": "Three connected honeycomb cups at different heights for pens, markers and small desk tools. Print upright.",
+    "category": "Storage",
+    "color": "#efddc3",
+    "creator": "ForgeSlice",
+    "license": "CC0",
+    "filename": "loft.stl",
+    "image": "/static/gallery/loft.webp"
+  }
+]

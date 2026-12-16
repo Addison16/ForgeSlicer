@@ -1,1 +1,66 @@
 # ForgeSlicer
+
+**ForgeSlice** is a self-hosted mobile web app for the **Creality K1 Max, K1, K1C and K1 SE running SimpleAF**. Open it on your phone, choose a model and inspect the plate. The server runs OrcaSlicer 2.5.4 and sends checked G-code to Moonraker only when you request it.
+
+[Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Test record](docs/VALIDATION.md)
+
+## First run on Unraid
+
+Use an x86-64 host with Docker Compose v2 or newer. Open a terminal in the folder where you keep Docker projects. If you already extracted the ZIP, open the directory containing `compose.yaml` and run just the last command. Replace the example address with the **Unraid server's private LAN address**. Use the printer's own address later when adding a printer.
+
+```bash
+git clone https://github.com/Addison16/ForgeSlicer.git
+cd ForgeSlicer
+bash tools/start-unraid.sh 192.168.1.50
+```
+
+This builds the app and an isolated printer simulator. The first build downloads dependencies and verifies a real test slice. It uses a persistent Docker volume by default. For a specific appdata path, [prepare the storage and .env file first](docs/docker.md). Running the script again keeps your existing settings.
+
+1. Open `http://192.168.1.50:8486` on trusted Wi-Fi using the server address you chose. The first sign-in key appears once in the private container log. Retrieve a generated key again with `docker compose exec forgeslice cat /data/access-key`. For regular use, configure [private HTTPS](docs/docker.md#private-https-and-iphone-setup).
+2. Tap **Add printer** and name it **Simulator**. Choose **Creality K1 Max** and use `http://simulator:17125`. Leave the API key and camera settings blank. The simulator never contacts a printer.
+3. In **Discover** open **XYZ Test Cube**. Tap **Prepare model** and **Slice plate**. The default profile produces 100 layers. Review first-layer contact and print estimates, then try **Upload only**. Return to the job, tap **Print** and confirm both checks to run the simulator. Try its camera, pause and resume.
+4. Remove the simulator under **Settings** and run `docker compose --profile simulator stop simulator`. Add your real printer using its Moonraker address. The usual form is `http://PRINTER-IP:7125`. Verify your hardware, macros and camera before transferring any G-code.
+5. For the first real job, start with **Upload only** and inspect the file in Fluidd. Follow the [supervised first-print checklist](docs/printers.md#add-a-real-printer). On iPhone, open your private HTTPS address in Safari and choose **Share → Add to Home Screen**.
+
+## What you can do
+
+| Area | Tools |
+| --- | --- |
+| Discover | Native [catalog search](docs/sources.md) across Printables, Wikimedia Commons and a curated GitHub collection. Connect Thingiverse with an app token or your own Manyfold library. Paste supported model links or import from Files. |
+| Library | Saved originals, locally rendered thumbnails, collections, favorites, license metadata, file downloads and private notes. Six [original sample designs](samples/README.md) ship with the app. |
+| Prepare | Touch orbit and pinch, preview colors, rotate by axis, scale, fit check, plate selection, copies, automatic placement and orientation. Import [supported OrcaSlicer preset values](docs/orca.md) or save named setups. |
+| Slice | 0.4, 0.6 and 0.8 mm nozzles. PLA, PETG, ABS, ASA and TPU. Layer height, shell, infill, tree or normal supports, adhesion, raft, temperatures, ironing, flow, speed and cost. |
+| Jobs | Background slice queue, cancellation, persistent job history, layer slider, weight, estimated time and cost, G-code downloads and re-slicing. Sending and starting each require a deliberate action. |
+| Live | Local MJPEG or JPEG camera, expanded view, temperatures, layer count, progress, time estimate, light, speed, pause, resume, cancellation and emergency stop. |
+| Optional | [Spoolman](docs/spools.md) material selection, supply warnings and manually confirmed usage. [Discord notifications and local Obico alerts](docs/monitor.md). All three default to off. |
+
+## Boundaries
+
+- This release targets a single trusted workshop operator. The owner key grants control of every configured printer. Keep the web app, Moonraker, cameras and credentials private. Use a private VPN for remote access. Preserve the data volume and keep backups confidential.
+- [STL and 3MF](docs/geometry.md) imports use one material per job. Choose a plate for multi-plate projects. Embedded scripts, multi-color assignments and arbitrary print settings are excluded. Unsupported modifiers require an exported STL. Uploaded models are limited to 80 MiB.
+- A printer must already have working SimpleAF macros, Moonraker and the expected Klipper objects. The server does not install firmware, change Cartographer calibration or sense the physical bed. A queued slice never starts a physical print on its own.
+- Sites can require verification or change access. MakerWorld and private purchases use manual file import. Check license terms with the creator before selling prints.
+- An alert or camera view cannot guarantee a successful print. Treat displays of delivered G-code separately from actual print completion.
+
+## Development
+
+The backend uses FastAPI, SQLite, NumPy and Pillow. A separate process handles each slice. The client runs as static ES modules with a local WebGL viewer and a canvas fallback. Use Python 3.12 with one Uvicorn worker per volume.
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m playwright install chromium
+export ORCA_BIN=/absolute/path/to/unpacked/OrcaSlicer/AppRun
+python -m unittest discover -s tests -v
+python -m tools.samples_check
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8486 --workers 1 --no-access-log
+```
+
+The test suite uses temporary data and local fixtures. The browser tests and real slices require Chromium and the pinned OrcaSlicer installation. Verify the test log for skips. The workflow in `.github/workflows/verify.yml` builds the Compose services and runs the checks on an Ubuntu runner.
+
+## Credits
+
+The application code uses the [Apache License 2.0](LICENSE). See the [starter prints](samples/README.md) and the third-party notices below for individual asset terms.
+
+ForgeSlice is an independent project for [pellcorp's SimpleAF](https://pellcorp.github.io/creality-wiki/). Its installer fetches a checksum-pinned [OrcaSlicer release](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.4) separately during the build. See the [OrcaSlicer source](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.4), [Moonraker API](https://moonraker.readthedocs.io/en/latest/external_api/introduction/), [Spoolman](https://github.com/Donkie/Spoolman) and [Obico ML API](https://github.com/TheSpaghettiDetective/obico-server/tree/release/ml_api). The bundled Manrope typeface and Lucide icons include their [font](static/fonts/OFL.txt) and [icon](static/LICENSE-Lucide.txt) license notices. Check upstream licenses before redistributing built images.

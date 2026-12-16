@@ -1,0 +1,437 @@
+"""Moonraker HTTP contract tests. No network access or real print commands."""
+
+import asyncio
+import hashlib
+import json
+import tempfile
+import unittest
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+
+import httpx
+
+from app.printer import Printer, PrinterError, validate_config
+
+GCODE = b"; ForgeSlice test file\n"
+SHA = hashlib.sha256(GCODE).hexdigest()
+FILE = "ForgeSlice-d21ac2-ff78.gcode"
+JPEG = b"\xff\xd8\xff\xe0test\xff\xd9"
+BASE = dict(name="Workshop", machine="k1max", id="main", url="http://k1.local:7125/", api_key="test-key")
+
+
+class FakeStream(httpx.AsyncByteStream):
+    closed = False
+
+    async def __aiter__(self):
+        frame = b"--webcam\r\nContent-Type: image/jpeg\r\nX-Evil: never-forward\r\n\r\n" + JPEG
+        for chunk in (frame[:-1], frame[-1:] + b"\r\n" + frame):
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+class TestMoonraker(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.calls = []
+        self.objects = {
+            "webhooks": {"state": "ready"},
+            "print_stats": {"state": "standby", "filename": "", "info": {}},
+            "virtual_sdcard": {"progress": 0, "is_active": False},
+            "idle_timeout": {"state": "Ready"},
+            "pause_resume": {"is_paused": False},
+            "extruder": {"temperature": 204.8, "target": 205.0},
+            "heater_bed": {"temperature": 59.7, "target": 60.0},
+            "temperature_sensor chamber_temp": {"temperature": 32.5},
+            "gcode_move": {"speed_factor": 0.85},
+            "fan": {"speed": 0.5},
+            "output_pin light_pin": {"value": 1},
+        }
+        self.queue = {"queue_state": "paused", "queued_jobs": []}
+        self.cams = [
+            {
+                "enabled": True,
+                "service": "mjpegstreamer",
+                "stream_url": "/webcam/?action=stream",
+                "snapshot_url": "/webcam/?action=snapshot",
+            }
+        ]
+        self.media = FakeStream()
+        self.gcode = GCODE
+        self.upload = {
+            "item": {"root": "gcodes", "path": FILE, "size": len(GCODE)},
+            "print_started": False,
+            "print_queued": False,
+        }
+        self.printer = self.build()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "test.gcode"
+        self.path.write_bytes(GCODE)
+
+    def build(self, handler=None, **updates):
+        return Printer({**BASE, **updates}, transport=httpx.MockTransport(handler or self.handle))
+
+    async def handle(self, req):
+        self.calls.append(req)
+        if req.url.port != 7125:
+            self.assertNotIn("X-Api-Key", req.headers)
+            self.assertNotIn("Cookie", req.headers)
+            if "snapshot" in str(req.url):
+                return httpx.Response(200, content=JPEG, headers={"Content-Type": "image/jpeg"})
+            return httpx.Response(
+                200,
+                stream=self.media,
+                headers={
+                    "Content-Type": "multipart/x-mixed-replace; boundary=webcam",
+                    "Set-Cookie": "secret=never-forward",
+                },
+            )
+        self.assertEqual(req.headers.get("X-Api-Key"), "test-key")
+        path = req.url.path
+        if path == "/printer/objects/query":
+            self.assertEqual(req.method, "POST")
+            self.assertIn("print_stats", json.loads(req.content)["objects"])
+            result = {"status": self.objects}
+        elif path == "/server/job_queue/status":
+            result = self.queue
+        elif path == "/server/webcams/list":
+            result = {"webcams": self.cams}
+        elif path == "/server/files/upload":
+            self.assertEqual(req.method, "POST")
+            return httpx.Response(201, json=self.upload)
+        elif path == f"/server/files/gcodes/{FILE}":
+            self.assertEqual(req.method, "GET")
+            return httpx.Response(200, content=self.gcode)
+        elif path in (
+            "/printer/print/start",
+            "/printer/print/pause",
+            "/printer/print/resume",
+            "/printer/print/cancel",
+            "/printer/gcode/script",
+            "/printer/emergency_stop",
+        ):
+            self.assertEqual(req.method, "POST")
+            result = "ok"
+        else:
+            raise AssertionError(f"Unexpected request {req.method} {path}")
+        return httpx.Response(200, json={"result": result})
+
+    def test_invalid_configuration(self):
+        for value in (
+            "file:///etc/hosts",
+            "rtsp://device",
+            "http://user:secret@host",
+            "http://host:100000",
+            "http://169.254.169.254",
+            "http://host/a?q=x",
+            "http://host\r\nX-Api-Key:key",
+            "",
+            "192.168.1.40",
+            "http://host#settings",
+        ):
+            with self.assertRaises(PrinterError, msg=value):
+                validate_config({"url": value})
+        with self.assertRaises(PrinterError):
+            self.build(camera_url="http://foo:key@camera.local/")
+        with self.assertRaises(PrinterError):
+            self.build(camera_url="http://camera.local/stream?access_token=secret")
+        with self.assertRaises(PrinterError):
+            self.build(api_key="a\rb")
+        self.assertEqual(validate_config(BASE)["url"], BASE["url"].rstrip("/"))
+
+    async def test_status_and_progress(self):
+        s = await self.printer.status()
+        self.assertTrue(s["ready"] and s["online"] and s["camera"])
+        self.assertNotIn("test-key", str(s))
+        self.assertNotIn("http", str(s))
+        for key, value in {
+            "nozzle": 204.8,
+            "nozzle_target": 205,
+            "bed": 59.7,
+            "bed_target": 60,
+            "chamber": 32.5,
+            "light": True,
+            "speed": 85,
+            "fan": 50,
+        }.items():
+            self.assertEqual(s[key], value)
+        self.objects["print_stats"].update(
+            state="printing",
+            filename=FILE,
+            total_duration=75,
+            print_duration=60,
+            info={"total_layer": 60, "current_layer": 15},
+        )
+        self.objects["virtual_sdcard"].update(progress=0.25, is_active=True)
+        s = await self.printer.status()
+        self.assertFalse(s["ready"])
+        for key, value in {
+            "state": "printing",
+            "filename": FILE,
+            "progress": 0.25,
+            "elapsed": 75,
+            "eta": 180,
+            "layer": 15,
+            "layers": 60,
+        }.items():
+            self.assertEqual(s[key], value)
+        self.objects["pause_resume"]["is_paused"] = True
+        self.assertEqual((await self.printer.status())["state"], "paused")
+
+    async def test_denied_or_unreachable_printers(self):
+        for status, word in ((401, "denied"), (302, "redirected"), (500, "500"), (200, "Invalid")):
+
+            def blocked(req):
+                return httpx.Response(
+                    status, content=b"secret", headers={"Location": "http://evil.example/"}
+                )
+
+            s = await self.build(blocked).status()
+            self.assertFalse(s["online"] or s["ready"])
+            self.assertIn(word, s["message"])
+            self.assertNotIn("secret", str(s))
+
+        def timeout(req):
+            raise httpx.ReadTimeout("test-key")
+
+        s = await self.build(timeout).status()
+        self.assertFalse(s["online"])
+        self.assertNotIn("test-key", str(s))
+
+    async def test_upload_is_only_multipart_and_checksum_no_queue(self):
+        result = await self.printer.upload(self.path, FILE)
+        self.assertEqual(result, {"filename": FILE, "checksum": SHA, "size": len(GCODE)})
+        self.assertEqual(len(self.calls), 1)
+        req = self.calls[0]
+        body = b"Content-Type: " + req.headers["Content-Type"].encode() + b"\r\n\r\n" + req.content
+        parts = BytesParser(policy=policy.default).parsebytes(body)
+        fields = {p.get_param("name", header="content-disposition"): p for p in parts.iter_parts()}
+        self.assertEqual(fields["print"].get_payload(), "false")
+        self.assertEqual(fields["root"].get_payload(), "gcodes")
+        self.assertEqual(fields["checksum"].get_payload(), SHA)
+        self.assertEqual(fields["file"].get_filename(), FILE)
+        self.assertEqual(fields["file"].get_payload(decode=True), GCODE)
+
+    async def test_upload_rejects_unexpected_state(self):
+        for change in (
+            {"print_started": True},
+            {"print_queued": True},
+            {"print_queued": None},
+            {"item": {"root": "gcodes", "path": "wrong.gcode", "size": len(GCODE)}},
+        ):
+            p = self.build(lambda req: httpx.Response(201, json={**self.upload, **change}))
+            with self.assertRaises(PrinterError):
+                await p.upload(self.path, FILE)
+
+    async def test_validate_filename_and_checksum_before_requests(self):
+        for name in (
+            "../one.gcode",
+            'foo".gcode',
+            "foo\n.gcode",
+            "a.gcode\n",
+            "invalid.cfg",
+            "dir/job.gcode",
+        ):
+            with self.assertRaises(PrinterError):
+                await self.printer.upload(self.path, name)
+            with self.assertRaises(PrinterError):
+                await self.printer.start(name, SHA)
+        with self.assertRaises(PrinterError):
+            await self.printer.start(FILE, "")
+        self.assertFalse(self.calls)
+
+    async def test_verified_start(self):
+        result = await self.printer.start(FILE, SHA)
+        self.assertEqual(result, {"started": True, "filename": FILE})
+        self.assertEqual(self.calls[0].url.path, f"/server/files/gcodes/{FILE}")
+        self.assertEqual(self.calls[-1].url.path, "/printer/print/start")
+        self.assertEqual(json.loads(self.calls[-1].content), {"filename": FILE})
+
+    async def test_changed_remote_blocked(self):
+        self.gcode = b"; Other file\n"
+        with self.assertRaisesRegex(PrinterError, "differs"):
+            await self.printer.start(FILE, SHA)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_busy_or_incomplete_state_blocks_start(self):
+        for key, value in (
+            ("print_stats", {"state": "printing"}),
+            ("print_stats", {"state": "paused"}),
+            ("print_stats", {"state": "error"}),
+            ("webhooks", {"state": "shutdown"}),
+            ("webhooks", None),
+            ("print_stats", {}),
+            ("virtual_sdcard", {}),
+            ("virtual_sdcard", {"is_active": True}),
+            ("pause_resume", {"is_paused": True}),
+            ("idle_timeout", {"state": "Printing"}),
+        ):
+            original, self.objects[key] = self.objects[key], value
+            with self.assertRaises(PrinterError, msg=str(value)):
+                await self.printer.start(FILE, SHA)
+            self.objects[key] = original
+        for queue in (
+            {},
+            {"queued_jobs": [], "queue_state": "starting"},
+            {"queued_jobs": [{"filename": "another.gcode"}], "queue_state": "paused"},
+        ):
+            self.queue = queue
+            blocked = await self.printer.status()
+            self.assertEqual(blocked["state"], "busy")
+            self.assertFalse(blocked["ready"])
+            with self.assertRaisesRegex(PrinterError, "queue"):
+                await self.printer.start(FILE, SHA)
+        self.assertFalse(any(r.url.path.endswith("/start") for r in self.calls))
+
+    async def test_controls_allowlist(self):
+        for action, params in (
+            ("script", {}),
+            ("light", {"on": "1"}),
+            ("light", {"on": 1}),
+            ("speed", {"percent": True}),
+            ("speed", {"percent": 151}),
+            ("speed", {"percent": "100\nM0"}),
+            ("speed", {"percent": 9}),
+        ):
+            with self.assertRaises(PrinterError):
+                await self.printer.control(action, params)
+        self.assertFalse(self.calls)
+        with self.assertRaises(PrinterError):
+            await self.printer.control("resume")
+        await self.printer.control("light", {"on": False})
+        self.assertEqual(json.loads(self.calls[-1].content), {"script": "SET_PIN PIN=light_pin VALUE=0"})
+        self.objects["print_stats"]["state"] = "printing"
+        await self.printer.control("speed", {"percent": 95})
+        self.assertEqual(json.loads(self.calls[-1].content), {"script": "M220 S95"})
+        for state, action in (("printing", "pause"), ("paused", "resume"), ("paused", "cancel")):
+            self.objects["print_stats"]["state"] = state
+            await self.printer.control(action)
+            self.assertEqual(self.calls[-1].url.path, "/printer/print/" + action)
+
+    async def test_parallel_start_rejected_and_emergency_stop_bypasses_lock(self):
+        entered, unblock = asyncio.Event(), asyncio.Event()
+
+        async def slow(req):
+            if req.url.path == f"/server/files/gcodes/{FILE}":
+                entered.set()
+                await unblock.wait()
+            return await self.handle(req)
+
+        pending = asyncio.create_task(self.build(slow).start(FILE, SHA))
+        await asyncio.wait_for(entered.wait(), 2)
+        with self.assertRaisesRegex(PrinterError, "progress"):
+            await self.printer.start(FILE, SHA)
+        await self.printer.control("emergency_stop")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0].url.path, "/printer/emergency_stop")
+        self.objects["webhooks"]["state"] = "shutdown"
+        unblock.set()
+        with self.assertRaises(PrinterError):
+            await pending
+
+    async def test_camera_discovery_rejects_remote_or_unrelated_paths(self):
+        for url in (
+            "http://different.host:8080/stream",
+            "//different.host/stream",
+            "/server/files/config/printer.cfg",
+            "/printer/emergency_stop",
+        ):
+            self.cams = [{"enabled": True, "stream_url": url}]
+            with self.assertRaises(PrinterError):
+                await self.printer.camera()
+        self.assertTrue(all(r.url.path == "/server/webcams/list" for r in self.calls))
+
+    async def test_snapshot_and_explicit_camera(self):
+        r = await self.printer.camera(snapshot=True)
+        self.assertEqual(self.calls[-1].url, httpx.URL("http://k1.local/webcam/?action=snapshot"))
+        self.assertEqual(r.body, JPEG)
+        self.assertEqual(r.headers["content-type"], "image/jpeg")
+        r = await self.build(camera_url="http://camera.local:8080/live").camera(snapshot=True)
+        self.assertEqual(r.body, JPEG)
+        self.assertTrue(self.media.closed)
+        self.assertEqual(self.calls[-1].url.host, "camera.local")
+
+    async def test_mjpeg_reframes_only_images_and_releases_on_disconnect(self):
+        r = await self.printer.camera()
+        self.assertNotIn("Set-Cookie", r.headers)
+        self.assertEqual(r.headers["X-Accel-Buffering"], "no")
+        self.assertIn("multipart/x-mixed-replace", r.headers["Content-Type"])
+        for _ in range(2):
+            frame = await anext(r.body_iterator)
+            self.assertIn(JPEG, frame)
+            self.assertIn(b"--forgeframe", frame)
+            self.assertNotIn(b"X-Evil", frame)
+        await r.body_iterator.aclose()
+        self.assertTrue(self.media.closed)
+
+    async def test_no_camera_redirects_or_nonimages(self):
+        for status in (200, 302):
+            calls = []
+
+            def respond(req):
+                calls.append(req)
+                return httpx.Response(
+                    status,
+                    content=b"not a camera",
+                    headers={"Content-Type": "text/html", "Location": "http://other.example/"},
+                )
+
+            with self.assertRaises(PrinterError):
+                await self.build(respond, camera_url="https://camera.local/").camera()
+            self.assertEqual(len(calls), 1)
+
+    async def test_camera_fallback_to_still(self):
+        async def without_stream(req):
+            if "action=stream" in str(req.url):
+                return httpx.Response(404)
+            return await self.handle(req)
+
+        r = await self.build(without_stream).camera()
+        self.assertIn(JPEG, await anext(r.body_iterator))
+        self.assertIn("snapshot", str(self.calls[-1].url))
+        await r.body_iterator.aclose()
+
+
+class TestSimulator(unittest.IsolatedAsyncioTestCase):
+    """Use the independent ASGI simulator to exercise the full HTTP payloads."""
+
+    async def test_simulated_print_lifecycle(self):
+        from tools.simulator import make_app
+
+        app = make_app(camera=False)
+        device = Printer(BASE, transport=httpx.ASGITransport(app=app))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / FILE
+            path.write_bytes(b"SET_PRINT_STATS_INFO TOTAL_LAYER=50\n")
+            sent = await device.upload(path, FILE)
+        self.assertTrue((await device.status())["ready"])
+        for attribute in ("queue", "corrupt"):
+            setattr(app.state.machine, attribute, True)
+            with self.assertRaises(PrinterError):
+                await device.start(FILE, sent["checksum"])
+            self.assertEqual(app.state.machine.state, "standby")
+            setattr(app.state.machine, attribute, False)
+        await device.start(FILE, sent["checksum"])
+        self.assertEqual((await device.status())["layers"], 50)
+        await device.control("pause")
+        self.assertEqual((await device.status())["state"], "paused")
+        await device.control("speed", {"percent": 80})
+        await device.control("light", {"on": False})
+        await device.control("resume")
+        s = await device.status()
+        self.assertEqual(s["speed"], 80)
+        self.assertFalse(s["light"])
+        self.assertEqual(s["state"], "printing")
+        await device.control("cancel")
+        self.assertEqual((await device.status())["state"], "cancelled")
+        await device.start(FILE, sent["checksum"])
+        app.state.machine.last -= 200
+        self.assertEqual((await device.status())["state"], "complete")
+        await device.control("emergency_stop")
+        self.assertEqual((await device.status())["state"], "shutdown")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,56 @@
+name: forgeslice
+services:
+  forgeslice:
+    image: forgeslice:local
+    pull_policy: build
+    build:
+      context: .
+      target: production
+    platform: linux/amd64
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=512m
+    ports:
+      - "${FORGESLICE_BIND:-127.0.0.1}:${FORGESLICE_PORT:-8486}:8486"
+    volumes:
+      - "${FORGESLICE_VOLUME:-forge-data}:/data"
+    environment:
+      FORGESLICE_DATA: /data
+      FORGESLICE_PASSWORD: "${FORGESLICE_PASSWORD:-}"
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-127.0.0.1}"
+      ORCA_BIN: /opt/orca/AppRun
+      FORGESLICE_CATALOG_PROXY: "${FORGESLICE_CATALOG_PROXY:-}"
+      SPOOLMAN_URL: "${SPOOLMAN_URL:-}"
+      DISCORD_WEBHOOK_URL: "${DISCORD_WEBHOOK_URL:-}"
+      OBICO_ML_URL: "${OBICO_ML_URL:-}"
+      OBICO_ML_TOKEN: "${OBICO_ML_TOKEN:-}"
+      OBICO_FRAME_BASE: "${OBICO_FRAME_BASE:-}"
+      THINGIVERSE_TOKEN: "${THINGIVERSE_TOKEN:-}"
+      MANYFOLD_URL: "${MANYFOLD_URL:-}"
+      MANYFOLD_TOKEN: "${MANYFOLD_TOKEN:-}"
+      MANYFOLD_CLIENT_ID: "${MANYFOLD_CLIENT_ID:-}"
+      MANYFOLD_CLIENT_SECRET: "${MANYFOLD_CLIENT_SECRET:-}"
+
+  simulator:
+    profiles: ["simulator"]
+    image: forgeslice-simulator:local
+    pull_policy: build
+    build:
+      context: .
+      target: simulator
+    platform: linux/amd64
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=192m
+    # No published port. Reachable only on the Compose network.
+    expose: ["17125"]
+
+volumes:
+  forge-data:

@@ -1,0 +1,757 @@
+"""ForgeSlice API and self-hosted web client. Run one uvicorn process per data volume."""
+
+import asyncio
+import contextlib
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import shutil
+import signal
+import sys
+import tempfile
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import mesh, monitor, orca, sources, spools, thumbnails
+from .printer import Printer, validate_config
+from .store import DATA, JOBS, MODELS, PROFILES, ROOT, get, init, put, records, remove
+
+os.umask(0o077)
+LOG = logging.getLogger("uvicorn.error")
+MAX = 80 * 1024 * 1024
+SESSION = 30 * 86400
+attempts = defaultdict(deque)
+locks = defaultdict(asyncio.Lock)
+model_slots = asyncio.Semaphore(2)
+queue_event = asyncio.Event()
+running = {}
+samples = []
+secret = ""
+COOKIE = "forge_session"
+
+
+def password():
+    configured = os.getenv("FORGESLICE_PASSWORD")
+    if configured:
+        if len(configured) < 12:
+            raise RuntimeError("Set FORGESLICE_PASSWORD to 12 or more characters.")
+        return configured
+    path = DATA / "access-key"
+    if not path.exists():
+        path.write_text(secrets.token_urlsafe(18))
+        LOG.warning(
+            "ForgeSlice first sign-in key: %s  (also saved in /data/access-key)", path.read_text()
+        )
+    return path.read_text().strip()
+
+
+def item(kind, key):
+    obj = get(kind, key)
+    if not obj:
+        raise HTTPException(404, "That item is no longer available.")
+    return obj
+
+
+def public_printer(p):
+    return {**{k: v for k, v in p.items() if k != "api_key"}, "has_key": bool(p.get("api_key"))}
+
+
+def stop_process(proc):
+    if proc and proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+
+
+async def slice_job(job):
+    key = job["id"]
+    proc = None
+    put("jobs", dict(job, state="slicing", progress=1))
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "app.worker",
+            key,
+            cwd=ROOT,
+            start_new_session=True,
+            stdout=asyncio.subprocess.PIPE,
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if k
+                in {
+                    "PATH",
+                    "HOME",
+                    "LD_LIBRARY_PATH",
+                    "ORCA_BIN",
+                    "FORGESLICE_DATA",
+                    "LANG",
+                    "LC_ALL",
+                    "DISPLAY",
+                    "XDG_RUNTIME_DIR",
+                    "TMPDIR",
+                    "VIRTUAL_ENV",
+                    "PYTHONPATH",
+                    "ORCA_TIMEOUT",
+                }
+            }
+            | {"FORGESLICE_DATA": str(DATA)},
+        )
+        running[key] = proc
+        if item("jobs", key)["state"] == "cancelled":
+            return
+        result = {}
+        async with asyncio.timeout(1800):
+            async for line in proc.stdout:
+                data = json.loads(line)
+                result.update(data)
+                current = item("jobs", key)
+                if current["state"] == "cancelled":
+                    return
+                if "progress" in data:
+                    put("jobs", dict(current, progress=data["progress"]))
+            await proc.wait()
+        if item("jobs", key)["state"] == "cancelled":
+            return
+        if proc.returncode or "metrics" not in result:
+            raise ValueError(
+                result.get("error", "Slice stopped unexpectedly. Check available server memory.")
+            )
+        put("jobs", dict(job, state="ready", progress=100, metrics=result["metrics"]))
+    except Exception as error:
+        if (current := get("jobs", key)) and current["state"] != "cancelled":
+            message = (
+                str(error)
+                if isinstance(error, ValueError)
+                else "Slicing failed or exceeded 30 minutes. See server logs."
+            )
+            LOG.exception("Job %s failed", key)
+            put("jobs", dict(current, state="failed", error=message[:600]))
+    finally:
+        stop_process(proc)
+        if proc:
+            await proc.wait()
+        running.pop(key, None)
+        (JOBS / key / "prepared.stl").unlink(missing_ok=True)
+        for partial in (JOBS / key).glob(".slice-*"):
+            shutil.rmtree(partial, ignore_errors=True)
+
+
+async def worker_loop():
+    while True:
+        queue_event.clear()
+        queued = [j for j in records("jobs") if j["state"] == "queued"]
+        if queued:
+            await slice_job(queued[-1])
+        else:
+            await queue_event.wait()
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    global secret, samples, queue_event, model_slots
+    init()
+    secret = password()
+    samples = json.loads((ROOT / "samples/index.json").read_text())
+    queue_event = asyncio.Event()
+    model_slots = asyncio.Semaphore(2)
+    locks.clear()
+    for job in records("jobs"):
+        if job["state"] == "slicing":
+            put(
+                "jobs",
+                dict(job, state="failed", error="Server restarted during slicing. Please re-slice."),
+            )
+    for session in records("sessions"):
+        if session["expires"] < time.time():
+            remove("sessions", session["id"])
+    task = asyncio.create_task(worker_loop())
+    alerts = asyncio.create_task(monitor.run())
+    try:
+        yield
+    finally:
+        alerts.cancel()
+        task.cancel()
+        await asyncio.gather(task, alerts, return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+app.include_router(monitor.router)
+
+
+def session_id(req):
+    token = req.cookies.get(COOKIE, "")
+    return hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest()
+
+
+def fail(status, detail):
+    return JSONResponse({"detail": detail}, status_code=status)
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/"):
+        if request.method not in {"GET", "HEAD"}:
+            origin = request.headers.get("origin")
+            if request.headers.get("x-forgeslice") != "1" or (
+                origin and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
+            ):
+                return fail(
+                    403, "Use ForgeSlice from its own address. Check the reverse proxy Host header."
+                )
+            limit = (
+                MAX + 1024**2
+                if path == "/api/upload"
+                else 12 * 1024**2
+                if path == "/api/profiles"
+                else 65536
+            )
+            if (
+                request.headers.get("transfer-encoding")
+                or int(request.headers.get("content-length", 0)) > limit
+            ):
+                return fail(
+                    413, "File is too large. Upload a model up to 80 MB or a profile up to 10 MB."
+                )
+        if path != "/api/login":
+            session = get("sessions", session_id(request))
+            if not session or session["expires"] < time.time():
+                return fail(401, "Sign in to your server.")
+    response = await call_next(request)
+    response.headers["Cache-Control"] = (
+        "no-store" if path.startswith(("/api/", "/_monitor/")) else "no-cache"
+    )
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' https: blob: data:; "
+        "style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    )
+    return response
+
+
+@app.exception_handler(ValueError)
+async def value_error(req, exc):
+    return fail(400, str(exc)[:600] or "Unable to process your request.")
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
+
+
+class SignIn(BaseModel):
+    password: str
+
+
+@app.post("/api/login")
+async def login(body: SignIn, request: Request):
+    history = attempts[request.client.host if request.client else "local"]
+    now = time.time()
+    while history and history[0] < now - 60:
+        history.popleft()
+    if len(history) >= 10:
+        raise HTTPException(429, "Too many attempts. Wait one minute, then try again.")
+    if not secrets.compare_digest(body.password.encode(), secret.encode()):
+        history.append(now)
+        raise HTTPException(403, "Incorrect access key. Check the server configuration.")
+    history.clear()
+    token = secrets.token_urlsafe(32)
+    put(
+        "sessions",
+        {
+            "id": hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest(),
+            "expires": now + SESSION,
+        },
+    )
+    res = JSONResponse({"ok": True})
+    res.set_cookie(
+        COOKIE,
+        token,
+        httponly=True,
+        samesite="strict",
+        secure=request.url.scheme == "https",
+        max_age=SESSION,
+    )
+    return res
+
+
+@app.post("/api/logout")
+async def logout(request: Request):
+    remove("sessions", session_id(request))
+    res = JSONResponse({"ok": True})
+    res.delete_cookie(COOKIE)
+    return res
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/state")
+def state():
+    return {
+        "machines": orca.machines(),
+        "options": orca.options_schema(),
+        "profiles": orca.list_profiles(PROFILES),
+        "samples": samples,
+        "providers": sources.providers(),
+        "presets": records("presets"),
+        "printers": [public_printer(p) for p in records("printers")],
+        "models": records("models"),
+        "jobs": records("jobs"),
+        "slicer": orca.available(),
+        "spoolman": spools.enabled(),
+        "monitor": monitor.settings(),
+    }
+
+
+@app.get("/api/search")
+async def search(provider: str, q: str, page: int = 1):
+    if not q.strip() or len(q) > 128 or page < 1 or page > 100:
+        raise ValueError("Enter a search up to 128 characters.")
+    async with asyncio.timeout(35):
+        return await sources.search(provider, q.strip(), page)
+
+
+@app.exception_handler(TimeoutError)
+async def timeout_error(req, exc):
+    return fail(504, "The service took too long. Retry in a moment.")
+
+
+@app.get("/api/detail")
+async def detail(provider: str = "", model_id: str = "", url: str = ""):
+    if url:
+        provider, model_id = sources.parse_link(url)
+    async with asyncio.timeout(40):
+        return await sources.detail(provider, model_id)
+
+
+async def save_model(path, name, info):
+    suffix = Path(name).suffix.lower()
+    if suffix not in (".stl", ".3mf") or not 0 < path.stat().st_size <= MAX:
+        raise ValueError("Choose a nonempty STL or 3MF file up to 80 MB.")
+    async with model_slots:
+        preview_file = path.with_name("render.webp")
+        if info.get("provider") == "sample":
+            meta = await asyncio.to_thread(mesh.inspect_model, path)
+        else:
+            meta = await asyncio.to_thread(thumbnails.render, path, preview_file)
+        key = secrets.token_hex(10)
+        folder = MODELS / key
+        folder.mkdir()
+        filename = "model" + suffix
+        path.replace(folder / filename)
+        if preview_file.exists():
+            preview_file.replace(folder / "thumbnail.webp")
+            info["image"] = f"/api/models/{key}/thumbnail"
+        return put(
+            "models",
+            {
+                **info,
+                "id": key,
+                "file": filename,
+                "format": suffix[1:].upper(),
+                "original": Path(name).name[:260],
+                "size": (folder / filename).stat().st_size,
+                "favorite": False,
+                "meta": meta,
+            },
+        )
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile):
+    name = file.filename or "unknown"
+    if not file.size or file.size > MAX:
+        raise ValueError("Choose an STL or 3MF up to 80 MB.")
+    with tempfile.TemporaryDirectory(dir=DATA) as d:
+        path = Path(d) / "upload"
+        with path.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                out.write(chunk)
+        return await save_model(
+            path, name, {"title": Path(name).stem[:128], "provider": "local", "image": ""}
+        )
+
+
+class ImportModel(Input):
+    provider: str
+    model_id: str
+    file_id: str = ""
+
+
+@app.post("/api/import")
+async def import_model(b: ImportModel):
+    with tempfile.TemporaryDirectory(dir=DATA) as d:
+        path = Path(d) / "download"
+        if b.provider == "sample":
+            source = next((m for m in samples if m["id"] == b.model_id), None)
+            if not source:
+                raise ValueError("Sample not found.")
+            name = source["filename"]
+            shutil.copyfile(ROOT / "samples" / name, path)
+            source = dict(source, creator="ForgeSlice", license="CC0")
+        else:
+            async with asyncio.timeout(150):
+                source, name = await sources.download_with_detail(
+                    b.provider, b.model_id, b.file_id, path
+                )
+        info = {
+            k: source.get(k, "")
+            for k in ("title", "image", "creator", "url", "license", "color", "category", "description")
+        }
+        return await save_model(
+            path,
+            name,
+            {**info, "provider": b.provider, "source_id": b.model_id, "source_file": b.file_id},
+        )
+
+
+@app.get("/api/models/{key}/preview")
+async def preview(key: str, plate: str = ""):
+    m = item("models", key)
+    directory = MODELS / key
+    target = directory / (hashlib.sha256(plate.encode()).hexdigest()[:24] + ".stl")
+    async with locks["m" + key], model_slots:
+        if not target.exists():
+            with tempfile.TemporaryDirectory(dir=directory) as d:
+                temp = Path(d) / "view.stl"
+                await asyncio.to_thread(mesh.export_stl, directory / m["file"], temp, plate=plate)
+                temp.replace(target)
+    return FileResponse(target, media_type="model/stl")
+
+
+@app.get("/api/models/{key}/thumbnail")
+def thumbnail(key: str):
+    item("models", key)
+    path = MODELS / key / "thumbnail.webp"
+    if not path.is_file():
+        raise HTTPException(404, "No thumbnail available.")
+    return FileResponse(path, media_type="image/webp")
+
+
+@app.get("/api/models/{key}/download")
+def model_download(key: str):
+    m = item("models", key)
+    return FileResponse(
+        MODELS / key / m["file"], filename=m["original"], media_type="application/octet-stream"
+    )
+
+
+class ModelUpdate(Input):
+    title: str | None = Field(None, min_length=1, max_length=128)
+    favorite: bool | None = None
+    category: str | None = Field(None, max_length=50)
+    notes: str | None = Field(None, max_length=1500)
+
+
+@app.patch("/api/models/{key}")
+async def edit_model(key: str, b: ModelUpdate):
+    return put("models", dict(item("models", key), **b.model_dump(exclude_none=True)))
+
+
+@app.delete("/api/models/{key}")
+async def delete_model(key: str):
+    async with locks["m" + key]:
+        item("models", key)
+        if any(j["model"] == key and j["state"] in ("queued", "slicing") for j in records("jobs")):
+            raise ValueError("Wait for slicing to finish before deleting this model.")
+        remove("models", key)
+        shutil.rmtree(MODELS / key, ignore_errors=True)
+    return {"ok": True}
+
+
+@app.post("/api/profiles")
+async def add_profiles(file: UploadFile):
+    if not file.size or file.size > 10 * 1024**2:
+        raise ValueError("Choose a preset bundle up to 10 MB.")
+    return orca.save_profile(PROFILES, await file.read())
+
+
+@app.delete("/api/profiles/{profile_id}")
+async def delete_profile(profile_id: str):
+    if any(
+        profile_id in j["options"].values() and j["state"] in ("queued", "slicing")
+        for j in records("jobs")
+    ):
+        raise ValueError("This profile is in use by the slice queue.")
+    orca.delete_profile(PROFILES, profile_id)
+    return {"ok": True}
+
+
+class Preset(Input):
+    name: str = Field(min_length=1, max_length=60)
+    options: dict
+
+
+@app.post("/api/presets")
+async def add_preset(b: Preset):
+    orca.validate_options(b.options)
+    return put("presets", b.model_dump())
+
+
+@app.delete("/api/presets/{key}")
+async def delete_preset(key: str):
+    remove("presets", key)
+    return {"ok": True}
+
+
+def machine_id(mid):
+    if mid not in {m["id"] for m in orca.machines()}:
+        raise ValueError("Choose a supported SimpleAF printer.")
+
+
+class Slice(Input):
+    model: str
+    machine: str
+    printer: str = ""
+    options: dict = {}
+    spool: int | None = Field(None, gt=0)
+    plate: str = Field("", max_length=80)
+    scale: float = Field(1, gt=0, le=100)
+    rotate: tuple[float, float, float] = (0, 0, 0)
+
+
+@app.post("/api/jobs")
+async def create_job(b: Slice):
+    m = item("models", b.model)
+    machine_id(b.machine)
+    if b.printer and item("printers", b.printer)["machine"] != b.machine:
+        raise ValueError("Printer profile changed. Select the printer again.")
+    if any(abs(v) > 360 for v in b.rotate):
+        raise ValueError("Rotation must be between -360 and 360 degrees.")
+    orca.validate_options(b.options)
+    if sum(j["state"] in ("queued", "slicing") for j in records("jobs")) >= 24:
+        raise ValueError("Slice queue full. Wait for a job to finish.")
+    if shutil.disk_usage(DATA).free < 300 * 1024**2:
+        raise ValueError("Free at least 300 MB on the server before slicing.")
+    key = secrets.token_hex(10)
+    (JOBS / key).mkdir()
+    job = put(
+        "jobs",
+        dict(
+            b.model_dump(),
+            id=key,
+            title=m["title"],
+            image=m["image"],
+            state="queued",
+            progress=0,
+            history=[],
+        ),
+    )
+    queue_event.set()
+    return job
+
+
+@app.get("/api/jobs")
+def list_jobs():
+    return records("jobs")
+
+
+@app.post("/api/jobs/{key}/cancel")
+async def cancel(key: str):
+    job = item("jobs", key)
+    if job["state"] not in ("queued", "slicing"):
+        raise ValueError("This slice has already finished.")
+    stop_process(running.get(key))
+    return put("jobs", dict(job, state="cancelled"))
+
+
+@app.delete("/api/jobs/{key}")
+async def delete_job(key: str):
+    async with locks["j" + key]:
+        job = item("jobs", key)
+        if job["state"] in ("queued", "slicing") or key in running:
+            raise ValueError("Cancel the slice or wait for it to finish first.")
+        remove("jobs", key)
+        shutil.rmtree(JOBS / key, ignore_errors=True)
+        return {"ok": True}
+
+
+def ready_job(key):
+    job = item("jobs", key)
+    if job["state"] != "ready":
+        raise ValueError("Finish slicing first.")
+    return job
+
+
+@app.get("/api/jobs/{key}/layer")
+def layer(key: str, n: int):
+    job = ready_job(key)
+    if n < 0 or n >= job["metrics"]["layers"]:
+        raise ValueError("Choose a layer in range.")
+    return mesh.read_layer(JOBS / key / "print.gcode", JOBS / key / "index", n)
+
+
+@app.get("/api/jobs/{key}/download")
+def gcode(key: str):
+    ready_job(key)
+    return FileResponse(
+        JOBS / key / "print.gcode",
+        filename=f"ForgeSlice-{key}.gcode",
+        media_type="application/octet-stream",
+    )
+
+
+class Config(Input):
+    name: str = Field(min_length=1, max_length=60)
+    machine: str
+    url: str = Field(max_length=512)
+    camera_url: str = Field("", max_length=1024)
+    snapshot_url: str = Field("", max_length=1024)
+    api_key: str | None = Field(None, max_length=512)
+    id: str = ""
+
+
+@app.post("/api/printers")
+async def add_printer(b: Config):
+    machine_id(b.machine)
+    p = b.model_dump()
+    p["id"] = b.id or secrets.token_hex(10)
+    async with locks["p" + p["id"]]:
+        old = item("printers", b.id) if b.id else {}
+        if b.api_key is None:
+            p["api_key"] = old.get("api_key", "") if old.get("url") == b.url else ""
+        p = validate_config(p)
+        p["revision"] = secrets.token_hex(8)
+        return public_printer(put("printers", p))
+
+
+@app.delete("/api/printers/{key}")
+async def delete_printer(key: str):
+    async with locks["p" + key]:
+        remove("printers", key)
+    return {"ok": True}
+
+
+@app.get("/api/printers/{key}/status")
+async def printer_status(key: str):
+    return {**await Printer(item("printers", key)).status(), "monitor": monitor.latest(key)}
+
+
+@app.get("/api/printers/{key}/camera")
+async def camera(key: str, snapshot: bool = False):
+    return await Printer(item("printers", key)).camera(snapshot=snapshot)
+
+
+class Command(Input):
+    action: Literal["pause", "resume", "cancel", "emergency_stop", "light", "speed"]
+    params: dict = {}
+    confirmed: bool = False
+    revision: str
+
+
+@app.post("/api/printers/{key}/control")
+async def control(key: str, b: Command):
+    if b.action in ("cancel", "emergency_stop", "resume") and not b.confirmed:
+        raise ValueError("Confirm this action before continuing.")
+    config = item("printers", key)
+    if b.revision != config["revision"]:
+        raise ValueError("Printer configuration changed. Refresh and check the printer.")
+    return await Printer(config).control(b.action, b.params)
+
+
+class Send(Input):
+    printer: str
+    revision: str
+    start: bool = False
+    bed_clear: bool = False
+    profile_checked: bool = False
+    request_id: str = Field(pattern=r"^[0-9a-f]{16,64}$")
+
+
+@app.post("/api/jobs/{key}/send")
+async def send(key: str, b: Send):
+    async with locks["j" + key], locks["p" + b.printer]:
+        job = ready_job(key)
+        config = item("printers", b.printer)
+        if config["machine"] != job["machine"] or config["revision"] != b.revision:
+            raise ValueError("Printer configuration changed. Reopen this job and check the printer.")
+        if b.start and not (b.bed_clear and b.profile_checked):
+            raise ValueError("Confirm the empty bed, nozzle and filament before printing.")
+        for past in job["history"]:
+            if past["request_id"] == b.request_id:
+                raise ValueError("Already submitted. Check printer status before trying again.")
+        client = Printer(config)
+        if b.start and not (await client.status())["ready"]:
+            raise ValueError("Printer is not ready. Check the Live tab.")
+        filename = f"ForgeSlice-{key[:10]}-{secrets.token_hex(4)}.gcode"
+        event = {
+            "request_id": b.request_id,
+            "printer": b.printer,
+            "name": config["name"],
+            "filename": filename,
+            "at": time.time(),
+            "state": "unconfirmed",
+        }
+        job["history"].insert(0, event)
+        put("jobs", job)
+        result = await client.upload(JOBS / key / "print.gcode", filename)
+        event["state"] = "uploaded"
+        put("jobs", job)
+        if b.start:
+            event["state"] = "start unconfirmed"
+            put("jobs", job)
+            await client.start(filename, result["checksum"])
+            event["state"] = "started"
+            put("jobs", job)
+        return event
+
+
+@app.get("/api/spools")
+async def spools_list():
+    return await spools.list_spools()
+
+
+class Usage(Input):
+    transfer: str
+    spool: int = Field(gt=0)
+    grams: float = Field(gt=0, le=100000)
+    confirmed: bool
+
+
+@app.post("/api/jobs/{key}/usage")
+async def record_usage(key: str, b: Usage):
+    async with locks["j" + key]:
+        job = ready_job(key)
+        if not spools.enabled() or not b.confirmed:
+            raise ValueError("Connect Spoolman and confirm the weight.")
+        event = next((e for e in job["history"] if e["request_id"] == b.transfer), None)
+        if not event or event["state"] not in ("uploaded", "started") or event.get("usage"):
+            raise ValueError(
+                "This transfer is unavailable or already logged. Check inventory in Spoolman."
+            )
+        event["usage"] = {"spool": b.spool, "grams": b.grams, "status": "unconfirmed"}
+        put("jobs", job)
+        updated = await spools.use(b.spool, b.grams)
+        event["usage"]["status"] = "recorded"
+        put("jobs", job)
+        return updated
+
+
+@app.get("/")
+def home():
+    return FileResponse(ROOT / "static/index.html")
+
+
+@app.get("/sw.js")
+def sw():
+    return FileResponse(ROOT / "static/sw.js", media_type="text/javascript")
+
+
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
