@@ -1,6 +1,6 @@
 # ForgeSlice 0.4.0 verification
 
-The local Linux suite passed 119 checks and two additional sample checks with Chromium and OrcaSlicer 2.5.4. The eight phone tests also ran in WebKit 26.5. One repeated WebKit run timed out on the simulated Nexprint frame. A separate WebKit test exercised a simulated desktop at 320, 390 and 844 pixels.
+The local Linux suite passed 120 checks and two additional sample checks with Chromium and OrcaSlicer 2.5.4. All nine phone tests passed in WebKit 26.5. An earlier timeout on the simulated Nexprint frame led to isolating catalog fixtures from the service worker and keeping the search button in place while results arrive. The browser suite checks that retries only contact failed sites and that saved results stay accessible. A separate WebKit test exercised a simulated desktop at 320, 390 and 844 pixels.
 
 - A real Orca export preserved a two-copy PETG plate. The phone test exported and re-imported an editable 3MF, applied selected infill and sliced again. Project jobs reject printer transfers.
 - Plug-in tests covered Linux wheel metadata, incompatible targets, changed files and explicit confirmation. The checks do not install third-party code. Diagnostics and pricing tests cover redaction, saved rates, margin limits and zero-margin rounding.

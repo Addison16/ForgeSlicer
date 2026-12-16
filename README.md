@@ -6,6 +6,7 @@
 
 ## New in ForgeSlice 0.4.0
 
+- **Discover** shows matching library files first. Each site fills in as it responds, and you can retry just the unavailable catalogs.
 - **Prepare → Export editable 3MF** carries the arranged plate, material, copies and SimpleAF settings to desktop Orca. Save the project to your phone or send it to the shared folder. On return, **Compare settings** lets you select which supported print settings to reuse.
 - **Jobs** searches by model, material or printer. Filter ready slices and editable projects separately. Open **Plate cost & pricing** to estimate a selling price with waste, machine time, labor, extras and target margin.
 - **Settings → Workshop health** shows storage, updates, jobs and printer connectivity. **Orca desktop** links to the Plugin Hub and checks local plug-in files before copying.
@@ -64,10 +65,11 @@ The backend uses FastAPI, SQLite, NumPy and Pillow. A separate process handles e
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements-dev.txt
-python -m playwright install chromium
+python -m playwright install chromium webkit
 export ORCA_BIN=/absolute/path/to/unpacked/OrcaSlicer/AppRun
 python -m unittest discover -s tests -v
 python -m tools.samples_check
+FORGE_TEST_BROWSER=webkit python -m unittest discover -s tests -p test_mobile.py -v
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8486 --workers 1 --no-access-log
 ```
 

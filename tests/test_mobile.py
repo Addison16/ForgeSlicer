@@ -1,4 +1,4 @@
-"""Phone-sized Chromium to real OrcaSlicer to a local Moonraker simulator."""
+"""Phone-sized Chromium or WebKit to OrcaSlicer and a local Moonraker simulator."""
 
 import io
 import os
@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -56,12 +57,16 @@ class Mobile(unittest.TestCase):
     def setUp(self):
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
-        exe = os.getenv("CHROMIUM_BIN") or pw.chromium.executable_path
+        webkit = os.getenv("FORGE_TEST_BROWSER") == "webkit"
+        browser_type = pw.webkit if webkit else pw.chromium
+        exe = os.getenv("WEBKIT_BIN" if webkit else "CHROMIUM_BIN") or browser_type.executable_path
         if not Path(exe).exists():
-            self.skipTest("Install Playwright Chromium")
-        browser = pw.chromium.launch(
+            self.skipTest("Install Playwright " + browser_type.name)
+        browser = browser_type.launch(
             executable_path=exe,
-            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+            args=[]
+            if webkit
+            else ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
         )
         self.addCleanup(browser.close)
         folder = self.enterContext(tempfile.TemporaryDirectory())
@@ -73,7 +78,13 @@ class Mobile(unittest.TestCase):
         app_port = local_port()
         self.url = self.start(app_port, "/health", "uvicorn", "app.main:app", "--port", str(app_port))
         self.p = p = browser.new_page(
-            viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
+            viewport={"width": 390, "height": 844},
+            has_touch=True,
+            is_mobile=True,
+            # Intercepted catalog fixtures must be isolated from the PWA fetch handler.
+            service_workers="block"
+            if self._testMethodName.startswith(("test_partial_search", "test_nexprint"))
+            else "allow",
         )
         self.addCleanup(p.close)
         self.errors = []
@@ -273,6 +284,41 @@ class Mobile(unittest.TestCase):
         self.act("control", "cancel")
         self.act("confirm")
         p.wait_for_selector("[data-v=pause]", state="hidden")
+        self.assertFalse(self.errors)
+
+    def test_partial_search_retry_and_library(self):
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 700})
+        calls = []
+
+        def search(r):
+            provider = parse_qs(urlsplit(r.request.url).query)["provider"][0]
+            calls.append(provider)
+            if provider == "commons" and calls.count(provider) == 1:
+                return r.fulfill(status=503, json={"detail": "Try again"})
+            item = dict(id="a", title="Cube " + provider, provider=provider, image="")
+            return r.fulfill(json=[item] if provider != "github" else [])
+
+        p.route("**/api/search?**", search)
+        self.act("sample", "axis")
+        self.act("open-model")
+        p.wait_for_selector("#fitmsg.good")
+        p.click('nav a[href="#discover"]')
+        p.fill("#search input", "cube")
+        p.click("#search [type=submit]")
+        p.wait_for_selector('[data-action="retry-search"]')
+        self.assertEqual(p.locator('#results [data-action="local"]').count(), 1)
+        self.assertEqual(p.locator('#hit-grid [data-action="remote"]').count(), 1)
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
+        self.act("retry-search")
+        p.wait_for_selector('[data-action="remote"][data-v="1"]')
+        self.assertEqual(calls.count("commons"), 2)
+        self.assertEqual(calls.count("printables"), 1)
+        self.assertEqual(calls.count("github"), 1)
+        self.assertEqual(p.locator('[data-action="retry-search"]').count(), 0)
+        self.act("library-search")
+        p.wait_for_selector('#localResults [data-action="local"]')
+        self.assertEqual(p.input_value("#localQ"), "cube")
         self.assertFalse(self.errors)
 
     def test_nexprint_browser_and_zip_slice(self):

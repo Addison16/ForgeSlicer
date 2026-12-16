@@ -278,7 +278,7 @@ document.addEventListener(
   },
   true,
 )
-function cards(items, type) {
+function cards(items, type, offset = 0) {
   return items
     .map((m, j) => {
       const saved =
@@ -289,7 +289,7 @@ function cards(items, type) {
             )
       const sourceName =
         type === 'sample' ? m.category : type === 'local' ? m.format : find('providers', m.provider)?.name
-      return `<article class="tile"><button class="tilebody" data-action="${type}" data-v="${esc(type === 'remote' ? j : m.id)}">${thumb(m)}<span class="tilename">${esc(m.title)}</span><span class="tilemeta">${esc(sourceName || 'Model')}${type === 'local' ? ' · ' + size(m.size) : type === 'remote' ? (m.creator ? ' · ' + esc(m.creator) : '') : ' · STL'}</span></button>
+      return `<article class="tile"><button class="tilebody" data-action="${type}" data-v="${esc(type === 'remote' ? offset + j : m.id)}">${thumb(m)}<span class="tilename">${esc(m.title)}</span><span class="tilemeta">${esc(sourceName || 'Model')}${type === 'local' ? ' · ' + size(m.size) : type === 'remote' ? (m.creator ? ' · ' + esc(m.creator) : '') : ' · STL'}</span></button>
     ${type !== 'remote' ? ib('favorite', 'heart', saved?.favorite ? 'Remove favorite' : 'Save favorite', saved?.id || 'sample:' + m.id, 'favorite' + (saved?.favorite ? ' loved' : '')) : ''}</article>`
     })
     .join('')
@@ -332,7 +332,7 @@ function homePicks() {
   <div class="headline minor"><h2>Starter collection</h2>${btn('collection', 'View all', 'chevron-right', 'link reverse')}</div>
   <div class="grid">${cards(items, 'sample')}</div>`
 }
-async function doSearch(force = true) {
+async function doSearch(force = true, retry = false) {
   const token = ++searchSeq
   const area = $('#results')
   if (!query) {
@@ -359,58 +359,81 @@ async function doSearch(force = true) {
     return
   }
   const key = JSON.stringify([source, query, searchPage])
-  if (!force && savedSearch?.key === key) {
-    entries = savedSearch.results
-    area.innerHTML = savedSearch.html
-    return
-  }
-  entries = []
   const list = db.providers.filter((p) => p.enabled && !p.browser && (source === 'all' || source === p.id))
-  const results = {},
-    messages = {}
-  const local =
-    source === 'all' && searchPage === 1
-      ? db.samples.filter((m) => (m.title + ' ' + m.category).toLowerCase().includes(query.toLowerCase()))
-      : []
-  let remaining = list.length
+  const previous = !force && savedSearch?.key === key ? savedSearch : null
+  const waiting = new Set(
+    list.filter((p) => !previous || (retry && previous.messages[p.id])).map((p) => p.id),
+  )
+  const messages = previous && !retry ? { ...previous.messages } : {}
+  entries = previous ? [...previous.results] : []
+  const showLocal = source === 'all' && searchPage === 1
+  const saved = showLocal ? db.models.filter((m) => libraryMatch(m, query)) : []
+  const matches = showLocal
+    ? db.samples.filter(
+        (m) =>
+          (m.title + ' ' + m.category).toLowerCase().includes(query.toLowerCase()) &&
+          !saved.some((x) => x.provider === 'sample' && x.source_id === m.id),
+      )
+    : []
+  // Keep touch targets in place while independent sites finish. Only append new cards.
+  area.innerHTML =
+    (source === 'all' ? btn('nex-search', 'Search Nexprint for “' + esc(query) + '”', 'arrow-up-right', 'nex-more') : '') +
+    (saved.length
+      ? `<div class="headline minor"><h2>In your library</h2>${btn('library-search', 'View all (' + saved.length + ')', 'chevron-right', 'link reverse')}</div>
+         <div class="grid">${cards(saved.slice(0, 4), 'local')}</div>`
+      : '') +
+    `<div class="headline minor"><h2 id="hit-count" aria-live="polite"></h2>${btn('clear', 'Clear search', 'x', 'link')}</div>
+     <div class="grid" id="hit-grid">${cards(matches, 'sample') + cards(entries, 'remote')}</div>
+     <div id="search-status"></div>`
+  const status = $('#search-status', area)
   function paint() {
-    if (token !== searchSeq) return
-    entries = []
-    const sets = list.map((s) => results[s.id] || [])
-    for (let j = 0; j < Math.max(0, ...sets.map((s) => s.length)); j++)
-      for (const set of sets) if (set[j]) entries.push(set[j])
-    const errors = Object.values(messages)
-      .map((m) => note(esc(m), 'info'))
-      .join('')
-    area.innerHTML = `<div class="headline minor"><h2>${entries.length + local.length} results</h2>${remaining ? spinner : btn('clear', 'Clear search', 'x', 'link')}</div>
-    ${
-      remaining
-        ? `<p class="muted">Searching ${esc(
-            list
-              .filter((p) => !results[p.id] && !messages[p.id])
-              .map((p) => p.name)
-              .join(', '),
-          )}…</p>`
-        : ''
+    const count = entries.length + matches.length
+    $('#hit-count', area).textContent =
+      count + (saved.length ? ' more' : '') + (count === 1 ? ' result' : ' results')
+    if (waiting.size) {
+      const names = list.filter((p) => waiting.has(p.id)).map((p) => p.name)
+      status.innerHTML = `<p class="muted">Searching ${esc(names.join(', '))}…</p>`
+      return
     }
-    ${!remaining && !local.length && !entries.length ? empty('search', 'No matching models', 'Try a shorter search or another source.') : ''}
-    ${source === 'all' ? btn('nex-search', 'Search Nexprint for “' + esc(query) + '”', 'arrow-up-right', 'nex-more') : ''}
-    <div class="grid">${cards(local, 'sample') + cards(entries, 'remote')}</div>${errors}
-    <div class="row center pager">${searchPage > 1 ? btn('prev', 'Previous', 'chevron-left') : ''}${entries.length ? btn('next', 'Next page', 'chevron-right', 'reverse') : ''}</div>`
-    if (!remaining) savedSearch = { key, html: area.innerHTML, results: [...entries] }
+    const errors = Object.values(messages)
+    const unavailable = errors.length > 0 && errors.length === list.length
+    const detail = errors.map((m) => note(esc(m), 'info')).join('')
+    status.innerHTML =
+      (!count && !saved.length && !unavailable
+        ? empty('search', 'No matching models', 'Try a shorter search or another source.')
+        : '') +
+      (errors.length
+        ? `<section class="panel pad gap"><h3>${unavailable ? 'Catalogs unavailable' : 'Some sites did not respond'}</h3>
+           <details><summary>Show details</summary>${detail}</details>
+           ${btn('retry-search', 'Retry unavailable sites', 'refresh-cw', 'wide gap')}</section>`
+        : '') +
+      `<div class="row center pager">${searchPage > 1 ? btn('prev', 'Previous', 'chevron-left') : ''}${entries.length ? btn('next', 'Next page', 'chevron-right', 'reverse') : ''}</div>`
+    savedSearch = { key, results: [...entries], messages }
   }
   paint()
   await Promise.all(
-    list.map(async (s) => {
+    list.filter((p) => waiting.has(p.id)).map(async (s) => {
       try {
-        results[s.id] = await api('search?' + params({ provider: s.id, q: query, page: searchPage }))
+        const hits = await api('search?' + params({ provider: s.id, q: query, page: searchPage }))
+        if (token !== searchSeq) return
+        const grid = $('#hit-grid', area)
+        grid.insertAdjacentHTML('beforeend', cards(hits, 'remote', entries.length))
+        entries.push(...hits)
       } catch (e) {
+        if (token !== searchSeq) return
+        if (e.status === 401) return login()
         messages[s.id] = s.name + ' · ' + e.message
       }
-      remaining--
+      waiting.delete(s.id)
       paint()
     }),
   )
+}
+function libraryMatch(m, term) {
+  return [m.title, m.notes, m.category, m.creator, m.original, m.license]
+    .join(' ')
+    .toLowerCase()
+    .includes(term.toLowerCase())
 }
 function unsupported(error, url) {
   sheet(
@@ -463,10 +486,7 @@ function showLibrary() {
         (userFilter === 'favorites' && m.favorite) ||
         (userFilter === 'rights' && m.license) ||
         userFilter === 'category:' + m.category) &&
-      [m.title, m.notes, m.category, m.creator, m.original, m.license]
-        .join(' ')
-        .toLowerCase()
-        .includes(localQ.toLowerCase()),
+      libraryMatch(m, localQ),
   )
   $('#localResults').innerHTML = models.length
     ? `<div class="grid">${cards(models, sample ? 'sample' : 'local')}</div>`
@@ -1230,6 +1250,12 @@ const actions = {
   ...plateTools.actions,
   ...nex.actions,
   'nex-search': () => nex.open(query),
+  'retry-search': () => doSearch(false, true),
+  'library-search': () => {
+    userFilter = 'all'
+    localQ = query
+    navTo('library')
+  },
   usage: usageForm,
   spool: setSpool,
   'choose-spool': chooseSpool,
@@ -1288,11 +1314,12 @@ const actions = {
   remote: async (v) => {
     const m = entries[v]
     sheet(m.title, spinner)
+    const header = $('.sheethead', modal)
     try {
       const detail = await api('detail?' + params({ provider: m.provider, model_id: m.id }))
-      if (modal.open) remoteDetail(detail)
+      if (modal.open && header.isConnected) remoteDetail(detail)
     } catch (e) {
-      if (modal.open) unsupported(e, m.url)
+      if (modal.open && header.isConnected) unsupported(e, m.url)
     }
   },
   'take-file': async (v) => {

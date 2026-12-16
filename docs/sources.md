@@ -2,6 +2,8 @@
 
 Choose **Discover** and enter a term such as `K1 hinge` or paste a supported model page. Pick the tab for a single catalog before searching if the term is private. **All sites** sends your text to the enabled search providers that support remote queries. GitHub filtering happens on your server against a small public index. Thumbnails load on the phone from the catalog's image server. They can reveal your address to that site.
 
+In **All sites**, saved matches show up first. Tap **View all** to open your filtered library. Results from online catalogs appear as each site responds. **Retry unavailable sites** keeps completed results and retries only failed requests. Use **Library** directly for a private search that does not contact external services. ELEGOO opens from the separate Nexprint button.
+
 Open a result to see the original page, reported license and file options. Pick an STL or 3MF. If a source needs a login or verification, tap **Original**, save the file to your phone, then choose **Import from Files**. For other sites such as MakerWorld, save a permitted file in Safari and use the same import button. Check the creator's terms on the original site, especially before selling prints. A missing license does not imply permission.
 
 | Source | Search and imports | Setup |
