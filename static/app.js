@@ -217,15 +217,72 @@ async function task(button, fn) {
     }
   }
 }
-function login() {
+const workshopUser = '<input type="hidden" autocomplete="username" value="ForgeSlice">'
+function passwordField(name, label, fresh = false) {
+  return `<div class="password-field">
+    <label for="auth-${name}">${label}</label>
+    <div><input id="auth-${name}" type="password" name="${name}" autocomplete="${fresh ? 'new-password' : 'current-password'}" autocapitalize="none" spellcheck="false" ${fresh ? 'minlength="12" maxlength="512"' : ''} required>
+    ${ib('reveal-password', 'eye', 'Show password', name, 'icon plain')}</div></div>`
+}
+const passwordPair = (name) =>
+  passwordField(name, 'New password', true) + passwordField('confirm_password', 'Confirm password', true)
+const resetHelp = `<p>In Unraid, open the ForgeSlice web container’s <strong>Console</strong> and run <code>python -m app.password</code>. Choose a new password there, then refresh this page.</p>`
+const managedHelp = `<p>Your server sets this password. Edit <code>FORGESLICE_PASSWORD</code> in your web container’s settings and apply the change.</p>`
+function passwordButton() {
+  const [text, hint] = db.password_mode === 'legacy'
+    ? ['Set password', 'Replace your sign-in key on all devices']
+    : db.password_mode === 'managed'
+      ? ['Workshop password', 'Managed in Docker']
+      : ['Change password', 'Use one password across your browsers']
+  return `<section class="panel workshop-password">${btn('password', `<span class="grow">${text}<small>${hint}</small></span>${i('chevron-right', 16)}`, 'lock-keyhole', 'listbtn')}</section>`
+}
+function passwordSheet() {
+  if (db.password_mode === 'managed') return sheet('Workshop password', managedHelp)
+  const change = db.password_mode === 'password'
+  sheet(change ? 'Change password' : 'Set password',
+    `<form id="password-form" method="post">${workshopUser}
+    <p>${change ? 'Use a new password with at least 12 characters.' : 'Choose at least 12 characters. This replaces your sign-in key on every device.'}</p>
+    ${change ? passwordField('current_password', 'Current password') : ''}
+    ${passwordPair('new_password')}
+    <p class="annotation">You’ll stay signed in here. Other browsers will sign out.</p>
+    ${formBtn('Save password', 'lock-keyhole')}</form>`)
+}
+function checkPair(value, confirmation) {
+  if (value !== confirmation) throw Error('Passwords don’t match. Please enter them again.')
+}
+async function login() {
   clean()
   db = null
   if (modal.open) close()
   header.innerHTML = nav.innerHTML = ''
   document.body.className = 'login'
-  page.innerHTML = `<form id="login" class="signin"><div class="brand">${logo}</div><div class="still"><img src="/static/gallery/hero.webp" alt="Orange spiral planter"></div><h1>Open your workshop</h1><p>Enter your server access key to continue.</p>
-    <label>Access key<input type="password" autocomplete="current-password" name="password" placeholder="Server access key" required></label>
-    ${formBtn('Sign in', 'arrow-right')}<details><summary>Where is my key?</summary><p>Use your configured ForgeSlice password. On a new installation without a password, look for the first sign-in key in your container log or /data/access-key.</p></details></form>`
+  const cycle = pageCycle
+  let mode
+  try {
+    mode = (await api('login')).mode
+  } catch (e) {
+    if (cycle === pageCycle) page.innerHTML = empty('wifi-off', 'Server unavailable', esc(e.message), btn('refresh', 'Retry', 'refresh-cw'))
+    return
+  }
+  if (cycle !== pageCycle) return
+  const setup = mode === 'setup'
+  const legacy = mode === 'legacy'
+  const help = mode === 'managed' ? managedHelp : resetHelp
+  page.innerHTML = `<form id="login" method="post" class="signin${setup ? ' first-run' : ''}">
+    <div class="brand">${logo}</div>${workshopUser}
+    <div class="still"><img src="/static/gallery/hero.webp" alt=""></div>
+    ${setup ? `<h1>Set your password</h1>
+      <p>Use the one-time code from your server, then choose at least 12 characters.</p>
+      <label>Setup code<input name="setup_code" inputmode="numeric" autocomplete="one-time-code" placeholder="10 digits" pattern="[0-9]{10}" required></label>
+      ${passwordPair('password')}
+      ${formBtn('Save and sign in', 'arrow-right')}
+      <details><summary>Where’s my setup code?</summary><p>In Unraid, open the ForgeSlice web container’s <strong>Console</strong> and run <code>cat /data/setup-code</code>. You only need it once.</p></details>` :
+    `<h1>Open your workshop</h1>
+    <p>${legacy ? 'Sign in once with your existing key, then choose your own password.' : 'Sign in with your workshop password.'}</p>
+    ${passwordField('password', legacy ? 'Existing sign-in key' : 'Password')}
+    ${formBtn('Sign in', 'arrow-right')}
+    <details><summary>${legacy ? 'Don’t have your key?' : 'Forgot password?'}</summary>${help}</details>`}
+    </form>`
 }
 function clean() {
   consoleView.unmount()
@@ -309,6 +366,7 @@ function discover() {
   }
   page.innerHTML =
     title('Discover', uploadBtn('Import', 'subtle compact')) +
+    (db.password_mode === 'legacy' ? passwordButton() : '') +
     `<form class="searchbar" id="search">${i('search', 22)}<input type="search" name="term" value="${esc(query)}" placeholder="Search models or paste a link" aria-label="Search models or paste a link"><button aria-label="Search" type="submit">${i('arrow-right')}</button></form><div id="sources" class="rail"></div><div id="results"></div>`
   sourcesBar()
   if (query) doSearch(false)
@@ -1228,7 +1286,7 @@ async function control(
 function settings() {
   page.innerHTML =
     title('Settings', ib('back', 'x', 'Close settings')) +
-    `<div class="settingsgrid"><div><div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
+    `<div class="settingsgrid"><div>${passwordButton()}<div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
     <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a SimpleAF printer', 'printer', 'listbtn')}</section>
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
     <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}</section>
@@ -1537,6 +1595,15 @@ const actions = {
     feed(true)
   },
   'full-cam': () => $('#feed').classList.toggle('full'),
+  password: passwordSheet,
+  'reveal-password': (name, button) => {
+    const input = button.form.elements.namedItem(name)
+    const show = input.type === 'password'
+    input.type = show ? 'text' : 'password'
+    button.title = show ? 'Hide password' : 'Show password'
+    button.setAttribute('aria-label', button.title)
+    button.innerHTML = i(show ? 'eye-off' : 'eye')
+  },
   logout: async () => {
     await api('logout', {})
     featured.reset()
@@ -1572,10 +1639,21 @@ document.addEventListener('submit', (e) => {
   task(e.submitter, async () => {
     switch (form.id) {
       case 'login':
-        await api('login', body)
+        if ('setup_code' in body) checkPair(body.password, body.confirm_password)
+        await api('login', { password: body.password, setup_code: body.setup_code })
+        form.reset()
         await refresh()
         render()
         sense()
+        if (db.password_mode === 'legacy') passwordSheet()
+        break
+      case 'password-form':
+        checkPair(body.new_password, body.confirm_password)
+        await api('password', { current_password: body.current_password, new_password: body.new_password })
+        form.reset()
+        await refresh()
+        render()
+        toast('Password saved. Use it in any browser.')
         break
       case 'search':
         query = body.term.trim()

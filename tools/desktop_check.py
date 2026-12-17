@@ -1,5 +1,6 @@
 """CI only. Exercise the real desktop in an isolated, empty Compose project."""
 
+import secrets
 import subprocess
 import time
 
@@ -19,8 +20,11 @@ with sync_playwright() as pw:
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.add_init_script("localStorage.setItem('forge.featured', 'false')")
     page.goto("http://127.0.0.1:8486")
-    page.fill("[name=password]", compose("exec", "-T", "forgeslice", "cat", "/data/access-key"))
-    page.click("#login button")
+    page.fill("[name=setup_code]", compose("exec", "-T", "forgeslice", "cat", "/data/setup-code"))
+    password = secrets.token_urlsafe(24)
+    page.fill("[name=password]", password)
+    page.fill("[name=confirm_password]", password)
+    page.click("#login [type=submit]")
     page.click("[data-action=settings]")
     page.click("[data-action=studio]")
     # This file is only a comment. Verify both sides of the shared folder.

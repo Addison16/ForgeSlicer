@@ -18,5 +18,5 @@ docker compose --profile simulator config --quiet
 docker compose --profile simulator up -d --build --wait --wait-timeout 240
 docker compose ps
 docker compose logs --tail=20 forgeslice
-printf '\nOpen the address shown above on your trusted network. Keep the first sign-in key private.\n'
+printf '\nOpen the address shown above on your trusted network. For first-time setup, read the code privately with docker compose exec forgeslice cat /data/setup-code.\n'
 printf 'For a dry run choose Add printer, K1 Max, then http://simulator:17125 as the Moonraker URL.\n'

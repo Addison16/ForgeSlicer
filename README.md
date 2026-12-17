@@ -4,7 +4,11 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.1
+## New in ForgeSlice 0.6.2
+
+**One password for all your browsers.** After updating, open **Settings → Set password** on a device that’s already signed in. Choose a passphrase of at least 12 characters. That browser stays signed in, the old key stops working and other browsers can use the new password. [First-time setup and password reset](docs/docker.md#workshop-password)
+
+## Mobile controls
 
 | On your phone | What you can do |
 | --- | --- |
@@ -13,7 +17,7 @@
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.1` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.2` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 
@@ -53,7 +57,7 @@ bash tools/start-unraid.sh 192.168.1.50
 
 This builds the app and an isolated printer simulator. The first build downloads dependencies and verifies a real test slice. It uses a persistent Docker volume by default. For a specific appdata path, [prepare the storage and .env file first](docs/docker.md). Running the script again keeps your existing settings.
 
-1. Open `http://192.168.1.50:8486` on trusted Wi-Fi using the server address you chose. The first sign-in key appears once in the private container log. Retrieve a generated key again with `docker compose exec forgeslice cat /data/access-key`. For regular use, configure [private HTTPS](docs/docker.md#private-https-and-iphone-setup).
+1. Open `http://192.168.1.50:8486` on trusted Wi-Fi using the server address you chose. On a new install, enter the [one-time setup code](docs/docker.md#workshop-password) and choose your password. If you set `FORGESLICE_PASSWORD`, use it directly. For regular use, configure [private HTTPS](docs/docker.md#private-https-and-iphone-setup).
 2. Tap **Add printer** and name it **Simulator**. Choose **Creality K1 Max** and use `http://simulator:17125`. Leave the API key and camera settings blank. The simulator never contacts a printer.
 3. In **Discover** open **XYZ Test Cube**. Tap **Prepare model** and **Slice plate**. The default profile produces 100 layers. Review first-layer contact and print estimates, then try **Upload only**. Return to the job, tap **Print** and confirm both checks to run the simulator. Try its camera, pause and resume.
 4. Remove the simulator under **Settings** and run `docker compose --profile simulator stop simulator`. Add your real printer using its Moonraker address. The usual form is `http://PRINTER-IP:7125`. Verify your hardware, macros and camera before transferring any G-code.
@@ -74,7 +78,7 @@ This builds the app and an isolated printer simulator. The first build downloads
 
 ## Boundaries
 
-- This release targets a single trusted workshop operator. The owner key grants control of every configured printer. Keep the web app, Moonraker, cameras and credentials private. Use a private VPN for remote access. Preserve the data volume and keep backups confidential.
+- This release targets a single trusted workshop operator. The workshop password grants control of every configured printer. Keep the web app, Moonraker, cameras and credentials private. Use a private VPN for remote access. Preserve the data volume and keep backups confidential.
 - [STL and 3MF](docs/geometry.md) imports use one material per job. Choose a plate for multi-plate projects. Embedded scripts and multi-color assignments are excluded. Importing process settings requires your review. Unsupported modifiers require an exported STL. Uploaded models are limited to 80 MiB.
 - A printer must already have working SimpleAF macros, Moonraker and the expected Klipper objects. The server does not install firmware, change Cartographer calibration or sense the physical bed. A queued slice never starts a physical print on its own.
 - Sites can require verification or change access. MakerWorld and private purchases use manual file import. Check license terms with the creator before selling prints.

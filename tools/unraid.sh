@@ -132,7 +132,7 @@ install_app() {
   fi
   if [[ -n $previous ]]; then control mark done; fi
   "${compose[@]}" ps
-  echo 'On a fresh install, read the generated key privately with docker compose exec forgeslice cat /data/access-key'
+  echo 'If prompted for setup, read the code privately with docker compose exec forgeslice cat /data/setup-code'
   flock -u 9
   if [[ $poll == yes ]]; then timer on; fi
 }

@@ -2,6 +2,8 @@
 
 **Image** · `ghcr.io/addison16/forgeslicer:latest` for Linux x86-64. The mobile web service listens on container port 8486. Orca Desktop uses a second container from the same image with separate home, command, security settings and shared volumes. Only the web service needs a published port.
 
+After upgrading, choose **Settings → Set password** on an already signed-in device to replace your generated key. See [workshop password setup and recovery](docker.md#workshop-password) for a new install or a lost key.
+
 ## Check access before changing the installation
 
 From the Docker host, pull the image while the existing installation is still running.
@@ -14,9 +16,9 @@ If access is denied, the owner can check [package visibility](https://github.com
 
 ## Existing Unraid Docker template
 
-1. Back up the entire mounted `/data` directory with ForgeSlice stopped. Preserve the template and any additional mounts. The database, models, jobs, printer settings and generated access key live in `/data`. If `/data` is only in the container layer, copy it to persistent storage before replacing the container. If the installation uses `FORGESLICE_PASSWORD`, keep that value.
+1. Back up the entire mounted `/data` directory with ForgeSlice stopped. Preserve the template and any additional mounts. The database, models, jobs, printer settings and local sign-in data live in `/data`. If `/data` is only in the container layer, copy it to persistent storage before replacing the container. If the installation uses `FORGESLICE_PASSWORD`, keep that value.
 2. Save open projects, disconnect from the desktop and wait for the printers, transfers and slice queue to be idle. Edit the existing template. Change only its **Repository** to `ghcr.io/addison16/forgeslicer:latest`. Preserve the existing name, network, host port, appdata path, environment variables and any proxy configuration. The host port and proxy destination are what keep the existing domain working.
-3. Apply, then verify the original key, printer list, library, camera and existing HTTPS address. A standalone web container provides mobile slicing. If you also run a separate desktop, use the same image for it and keep its command and volumes. A web-only template does not start a second container.
+3. Apply, then verify sign-in, printer list, library, camera and existing HTTPS address. A standalone web container provides mobile slicing. If you also run a separate desktop, use the same image for it and keep its command and volumes. A web-only template does not start a second container.
 4. Select ForgeSlice in the existing container updater. See [daily updates](#daily-updates). Keep the old image until you have verified the migration.
 
 ## Existing Compose project
@@ -38,7 +40,7 @@ docker compose exec -T forgeslice python -m app.updates idle &&
 docker compose up -d --no-build --pull never --wait --wait-timeout 240 forgeslice studio
 ```
 
-For a deliberate web-only deployment, omit `studio` after saving and stopping any running desktop. **Do not remove volumes**. If the original library or sign-in key is missing, stop the new services and verify the original project name and mount before using the app. For a new install, use the same file selection after [preparing your settings and storage](docker.md). Omit the idle check on a fresh project.
+For a deliberate web-only deployment, omit `studio` after saving and stopping any running desktop. **Do not remove volumes**. If the original library is missing or an existing installation unexpectedly asks for a setup code, stop the new services and verify the original project name and mount before using the app. For a new install, use the same file selection after [preparing your settings and storage](docker.md). Omit the idle check on a fresh project.
 
 4. Reopen the existing address, check your printer list and library, and open **Settings → Orca desktop**. Use the same Compose configuration for future updates. For rollback, select a previously verified `FORGESLICE_TAG=sha-<full-commit>` in `.env`, pull the image and repeat the idle switch. To return to local builds, restore the original Compose file list and use the [local installer](updates.md#unraid-commands).
 
@@ -56,4 +58,4 @@ To cut a release, set [app/VERSION](../app/VERSION) to a new version such as `X.
 
 See [v0.6.1](releases/v0.6.1.md) for the first release using this process. The earlier [v0.6.0 packaging release](releases/v0.6.0.md) retains its original application version.
 
-The image includes notices and source links under `/usr/share/doc/forgeslice`. It contains the pinned OrcaSlicer from the repository. An operator's local Orca pin, access key, settings, models and jobs are outside the GitHub build.
+The image includes notices and source links under `/usr/share/doc/forgeslice`. It contains the pinned OrcaSlicer from the repository. An operator's local Orca pin, credentials, settings, models and jobs are outside the GitHub build.

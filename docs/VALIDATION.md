@@ -1,4 +1,9 @@
-# ForgeSlice 0.6.1 verification
+# ForgeSlice 0.6.2 verification
+
+- Mobile tests cover first-time password setup, confirmation, sign-in from a separate browser context, password changes, session revocation and the generated-key upgrade path.
+- HTTP tests cover legacy session compatibility, first-run ownership checks, restarts, console recovery, conflicting updates, credential redaction and Docker-managed passwords. CI checks the saved verifier after restoring a private snapshot and switching to registry images.
+
+## ForgeSlice 0.6.1 verification
 
 - The release checks cover the application version reported by the API, catalog client and mobile About panel. The release workflow checks the version and revision on the actual Docker image.
 - The [verification workflow](../.github/workflows/verify.yml) exercises the local simulator, catalog fixtures, browser flows, Orca desktop, slicing and backup restoration. Physical printers and individual Manyfold installations require local verification.

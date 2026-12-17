@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -541,15 +542,127 @@ class Api(unittest.TestCase):
             updates.mark("restored")
             self.assertFalse(updates.locked())
 
-    def test_first_launch_key_survives_restart(self):
+    def test_first_setup_needs_code_and_password_survives_restart(self):
         os.environ.pop("FORGESLICE_PASSWORD")
-        with self.assertLogs(main.LOG, "WARNING"), self.client() as client:
-            generated = (self.data / "access-key").read_text().strip()
-            self.assertGreaterEqual(len(generated), 20)
-            self.ok(client.post("/api/login", json={"password": generated}))
-        with self.client() as client:
-            self.assertEqual((self.data / "access-key").read_text().strip(), generated)
-            self.ok(client.post("/api/login", json={"password": generated}))
+        path = self.data / "setup-code"
+        phrase = "  New passphrase 🛠  "
+        with self.client() as c:
+            self.assertEqual(self.ok(c.get("/api/login")), {"mode": "setup"})
+            code = path.read_text().strip()
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertRegex(code, r"^[0-9]{10}$")
+            self.assertFalse((self.data / "access-key").exists())
+            self.assertEqual(c.post("/api/password", json={"new_password": phrase}).status_code, 401)
+            self.assertEqual(c.post("/api/login", json={"password": code}).status_code, 403)
+        with self.client() as c:
+            self.assertEqual(code, path.read_text().strip())
+            body = dict(password=phrase, setup_code=code)
+            for changes, expected in [
+                (dict(setup_code="different"), 403),
+                (dict(password="short"), 400),
+                (dict(password=" " * 12), 400),
+                (dict(password="x" * 513), 400),
+                (dict(password=[phrase]), 422),
+            ]:
+                result = c.post("/api/login", json={**body, **changes})
+                self.assertEqual(result.status_code, expected)
+                self.assertNotIn(code, result.text)
+                self.assertNotIn(phrase, result.text)
+                self.assertEqual(c.get("/api/state").status_code, 401)
+            self.ok(c.post("/api/login", json=body))
+            self.assertFalse(path.exists())
+            self.assertEqual(self.ok(c.get("/api/state"))["password_mode"], "password")
+            self.assertEqual(c.post("/api/login", json=body).status_code, 409)
+            saved = store.get("auth", "password")
+            self.assertNotIn("passphrase", json.dumps(saved))
+            for target in ("/api/state", "/api/system", "/api/login"):
+                result = c.get(target)
+                self.assertNotIn(saved["scrypt"], result.text)
+                self.assertNotIn(phrase, result.text)
+                self.assertNotIn(code, result.text)
+            token = c.cookies[main.COOKIE]
+        with self.client() as c:
+            self.assertFalse(path.exists())
+            c.cookies.set(main.COOKIE, token, domain="forge.test", path="/")
+            self.ok(c.get("/api/state"))
+            c.cookies.clear()
+            self.assertEqual(c.post("/api/login", json={"password": phrase.strip()}).status_code, 403)
+            self.ok(c.post("/api/login", json={"password": phrase}))
+
+    def test_existing_cookie_can_retire_legacy_key_once(self):
+        os.environ.pop("FORGESLICE_PASSWORD")
+        self.data.mkdir(exist_ok=True)
+        path = self.data / "access-key"
+        path.write_text(self.key)
+        with self.client() as c:
+            token = "old-browser-cookie"
+            store.put(
+                "sessions",
+                {
+                    "id": hmac.new(self.key.encode(), token.encode(), hashlib.sha256).hexdigest(),
+                    "expires": time.time() + 600,
+                },
+            )
+            c.cookies.set(main.COOKIE, token, domain="forge.test", path="/")
+            self.assertEqual(self.ok(c.get("/api/state"))["password_mode"], "legacy")
+            self.assertFalse((self.data / "setup-code").exists())
+            self.printer(c)
+            body = {"new_password": "Workshop test passphrase"}
+            self.assertEqual(
+                c.post("/api/password", json=body, headers={"Origin": "https://other.test"}).status_code,
+                403,
+            )
+            self.ok(c.post("/api/password", json=body))
+            self.assertNotEqual(c.cookies[main.COOKIE], token)
+            self.assertFalse(path.exists())
+            self.assertEqual(len(self.ok(c.get("/api/state"))["printers"]), 1)
+            self.assertEqual(c.post("/api/password", json=body).status_code, 403)
+            c.cookies.clear()
+            c.cookies.set(main.COOKIE, token)
+            self.assertEqual(c.get("/api/state").status_code, 401)
+            self.assertEqual(c.post("/api/login", json={"password": self.key}).status_code, 403)
+            c.cookies.clear()
+            self.ok(c.post("/api/login", json={"password": body["new_password"]}))
+            self.assertEqual(len(store.records("sessions")), 2)
+            new = {"new_password": "second password here"}
+            self.assertEqual(
+                c.post("/api/password", json={**new, "current_password": "wrong"}).status_code, 403
+            )
+            self.ok(c.post("/api/password", json={**new, "current_password": body["new_password"]}))
+            self.assertEqual(len(store.records("sessions")), 1)
+            self.ok(c.get("/api/state"))
+            self.assertEqual(
+                c.post("/api/login", json={"password": body["new_password"]}).status_code, 403
+            )
+            self.ok(c.post("/api/login", json={"password": new["new_password"]}))
+
+    def test_console_reset_and_stale_setup(self):
+        os.environ.pop("FORGESLICE_PASSWORD")
+        with self.client() as c:
+            old = main.password.current()
+            self.ok(c.post("/api/login", json={"setup_code": old.key, "password": "workshop phrase"}))
+            with self.assertRaisesRegex(ValueError, "changed"):
+                main.password.replace(old, "stale setup password")
+            with (
+                patch.object(main.password.sys.stdin, "isatty", return_value=True),
+                patch.object(main.password, "getpass", return_value="fresh console phrase"),
+                patch("builtins.print"),
+            ):
+                main.password.main()
+            self.assertEqual(c.get("/api/state").status_code, 401)
+            self.assertEqual(c.post("/api/login", json={"password": "workshop phrase"}).status_code, 403)
+            self.ok(c.post("/api/login", json={"password": "fresh console phrase"}))
+
+    def test_managed_password_cannot_be_overridden(self):
+        c = self.connected()
+        self.assertEqual(self.ok(c.get("/api/login"))["mode"], "managed")
+        self.assertFalse((self.data / "setup-code").exists())
+        response = c.post(
+            "/api/password", json={"current_password": self.key, "new_password": "new managed password"}
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(store.get("auth", "password"))
+        self.ok(c.post("/api/login", json={"password": self.key}))
 
     def test_session_csrf_cookie_and_revocation(self):
         with self.client() as client:

@@ -3,7 +3,6 @@
 import asyncio
 import contextlib
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -19,6 +18,8 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile, WebSocket
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,6 +32,7 @@ from . import (
     monitor,
     nexprint,
     orca,
+    password,
     plugins,
     print_code,
     sources,
@@ -53,23 +55,7 @@ queue_event = asyncio.Event()
 running = {}
 transfers = set()
 samples = []
-secret = ""
 COOKIE = "forge_session"
-
-
-def password():
-    configured = os.getenv("FORGESLICE_PASSWORD")
-    if configured:
-        if len(configured) < 12:
-            raise RuntimeError("Set FORGESLICE_PASSWORD to 12 or more characters.")
-        return configured
-    path = DATA / "access-key"
-    if not path.exists():
-        path.write_text(secrets.token_urlsafe(18))
-        LOG.warning(
-            "ForgeSlice first sign-in key: %s  (also saved in /data/access-key)", path.read_text()
-        )
-    return path.read_text().strip()
 
 
 def item(kind, key):
@@ -176,9 +162,9 @@ async def worker_loop():
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
-    global secret, samples, queue_event, model_slots
+    global samples, queue_event, model_slots
     init()
-    secret = password()
+    password.initialize()
     samples = json.loads((ROOT / "samples/index.json").read_text())
     queue_event = asyncio.Event()
     model_slots = asyncio.Semaphore(2)
@@ -218,8 +204,12 @@ app.include_router(monitor.router)
 
 
 def session_id(req):
-    token = req.cookies.get(COOKIE, "")
-    return hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest()
+    return password.current().session_id(req.cookies.get(COOKIE, ""))
+
+
+def require_session(request):
+    session = get("sessions", session_id(request))
+    return session and session["expires"] > time.time()
 
 
 def fail(status, detail):
@@ -253,10 +243,8 @@ async def guard(request: Request, call_next):
                 return fail(
                     413, "File is too large. Upload a model up to 80 MB or a profile up to 10 MB."
                 )
-        if path != "/api/login":
-            session = get("sessions", session_id(request))
-            if not session or session["expires"] < time.time():
-                return fail(401, "Sign in to your server.")
+        if path != "/api/login" and not require_session(request):
+            return fail(401, "Sign in to your server.")
     transfer = path.startswith("/api/jobs/") and path.endswith("/send") and request.method == "POST"
     job_write = transfer or path == "/api/jobs" and request.method == "POST"
     if job_write:
@@ -304,28 +292,37 @@ class Input(BaseModel):
 
 class SignIn(BaseModel):
     password: str
+    setup_code: str | None = None
 
 
-@app.post("/api/login")
-async def login(body: SignIn, request: Request):
+class PasswordChange(BaseModel):
+    current_password: str = ""
+    new_password: str
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc):
+    # FastAPI normally echoes rejected input, including malformed credentials.
+    if request.url.path in ("/api/login", "/api/password"):
+        return fail(422, "Check the password fields and try again.")
+    return await request_validation_exception_handler(request, exc)
+
+
+def check_limit(request):
     history = attempts[request.client.host if request.client else "local"]
     now = time.time()
     while history and history[0] < now - 60:
         history.popleft()
     if len(history) >= 10:
         raise HTTPException(429, "Too many attempts. Wait one minute, then try again.")
-    if not secrets.compare_digest(body.password.encode(), secret.encode()):
-        history.append(now)
-        raise HTTPException(403, "Incorrect access key. Check the server configuration.")
-    history.clear()
+    return history
+
+
+def signed_in(request, credential):
+    if credential != password.current():
+        raise HTTPException(409, "Password changed. Sign in again.")
     token = secrets.token_urlsafe(32)
-    put(
-        "sessions",
-        {
-            "id": hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest(),
-            "expires": now + SESSION,
-        },
-    )
+    put("sessions", {"id": credential.session_id(token), "expires": time.time() + SESSION})
     res = JSONResponse({"ok": True})
     res.set_cookie(
         COOKIE,
@@ -336,6 +333,53 @@ async def login(body: SignIn, request: Request):
         max_age=SESSION,
     )
     return res
+
+
+@app.get("/api/login")
+def sign_in_mode():
+    return {"mode": password.current().mode}
+
+
+@app.post("/api/login")
+async def login(body: SignIn, request: Request):
+    async with locks["auth"]:
+        history = check_limit(request)
+        credential = password.current()
+        if credential.mode == "setup":
+            if not credential.matches((body.setup_code or "").strip()):
+                history.append(time.time())
+                raise HTTPException(403, "Check the setup code from your server.")
+            credential = await asyncio.to_thread(password.replace, credential, body.password)
+        elif body.setup_code is not None:
+            raise HTTPException(409, "Setup is complete. Refresh to sign in.")
+        elif not await asyncio.to_thread(credential.matches, body.password):
+            history.append(time.time())
+            raise HTTPException(403, "Incorrect password. Please try again.")
+        history.clear()
+        return signed_in(request, credential)
+
+
+@app.post("/api/password")
+async def change_password(body: PasswordChange, request: Request):
+    async with locks["auth"]:
+        # A different password change or sign-out can happen while waiting.
+        if not require_session(request):
+            raise HTTPException(401, "Sign in again.")
+        credential = password.current()
+        if credential.mode not in ("password", "legacy"):
+            raise HTTPException(403, "The server manages this password.")
+        history = check_limit(request)
+        # An active pre-upgrade owner session can retire its generated key once.
+        if credential.mode == "password" and not await asyncio.to_thread(
+            credential.matches, body.current_password
+        ):
+            history.append(time.time())
+            raise HTTPException(403, "Incorrect current password.")
+        if credential.mode == "password" and body.current_password == body.new_password:
+            raise HTTPException(400, "Choose a different password.")
+        updated = await asyncio.to_thread(password.replace, credential, body.new_password)
+        history.clear()
+        return signed_in(request, updated)
 
 
 @app.post("/api/logout")
@@ -354,6 +398,7 @@ def health():
 @app.get("/api/state")
 def state():
     return {
+        "password_mode": password.current().mode,
         "version": __version__,
         "machines": orca.machines(),
         "default_print_code": print_code.DEFAULT,

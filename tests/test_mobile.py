@@ -76,6 +76,10 @@ class Mobile(unittest.TestCase):
         allowed = ("PATH", "ORCA_BIN", "HOME", "LD_LIBRARY_PATH", "TMPDIR", "LANG", "PYTHONPATH")
         self.env = {k: os.environ[k] for k in allowed if k in os.environ}
         self.env.update(FORGESLICE_DATA=folder, FORGESLICE_PASSWORD="local-forge-test")
+        if self._testMethodName.startswith("test_password_"):
+            self.env.pop("FORGESLICE_PASSWORD")
+            if self._testMethodName == "test_password_upgrade":
+                (Path(folder) / "access-key").write_text("previous-installation-key")
         if self._testMethodName == "test_nexprint_inbox":
             self.env["NEXPRINT_INBOX"] = self.enterContext(tempfile.TemporaryDirectory())
         app_port = local_port()
@@ -107,8 +111,11 @@ class Mobile(unittest.TestCase):
         else:
             p.add_init_script("localStorage.setItem('forge.featured', 'false')")
         p.goto(self.url)
+        if self._testMethodName.startswith("test_password_"):
+            p.wait_for_selector("#login")
+            return
         p.fill("[name=password]", self.env["FORGESLICE_PASSWORD"])
-        p.click("#login button")
+        p.click("#login [type=submit]")
         p.wait_for_selector(".hero")
         if self._testMethodName.startswith("test_featured"):
             p.wait_for_selector('#pick-list[aria-busy="false"]')
@@ -117,6 +124,78 @@ class Mobile(unittest.TestCase):
         self.p.locator(
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
+
+    def test_password_setup_and_new_browser(self):
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 640})
+        code = (Path(self.env["FORGESLICE_DATA"]) / "setup-code").read_text().strip()
+        phrase = "A test passphrase 123"
+        p.fill("[name=setup_code]", code)
+        p.fill("[name=password]", phrase)
+        p.fill("[name=confirm_password]", phrase + "x")
+        p.click("#login [type=submit]")
+        p.wait_for_selector("#toast.err")
+        p.fill("[name=confirm_password]", phrase)
+        p.click("#login [type=submit]")
+        p.wait_for_selector(".hero")
+        self.assertFalse(p.locator(".workshop-password").count())
+        # A new browser context shares neither cookies nor local storage.
+        other = p.context.browser.new_page(viewport={"width": 320, "height": 640})
+        self.addCleanup(other.close)
+        other.add_init_script("localStorage.setItem('forge.featured', 'false')")
+        other.goto(self.url)
+        other.wait_for_selector("#login")
+        self.assertNotIn("key", other.locator("#login").inner_text().lower())
+        self.assertEqual(other.locator("#login input:visible").count(), 1)
+        self.assertEqual(
+            other.locator("[name=password]").get_attribute("autocomplete"), "current-password"
+        )
+        self.assertLessEqual(other.evaluate("document.documentElement.scrollWidth"), 320)
+        other.fill("[name=password]", phrase)
+        other.click("[data-action=reveal-password]")
+        self.assertEqual(other.locator("[name=password]").get_attribute("type"), "text")
+        other.click("[data-action=reveal-password]")
+        other.click("#login [type=submit]")
+        other.wait_for_selector(".hero")
+        self.act("settings")
+        self.act("password")
+        p.fill("[name=current_password]", phrase)
+        p.fill("[name=new_password]", phrase + "!")
+        p.fill("[name=confirm_password]", phrase + "!")
+        p.click("#password-form [type=submit]")
+        p.wait_for_selector("#password-form", state="detached")
+        p.reload()
+        p.wait_for_selector(".workshop-password")
+        other.reload()
+        other.wait_for_selector("#login")
+        other.fill("[name=password]", phrase + "!")
+        other.click("#login [type=submit]")
+        other.wait_for_selector(".hero")
+        self.assertNotIn(phrase, p.evaluate("JSON.stringify(localStorage)"))
+        self.assertFalse(self.errors)
+
+    def test_password_upgrade(self):
+        p = self.p
+        p.fill("[name=password]", "previous-installation-key")
+        p.click("#login [type=submit]")
+        p.wait_for_selector("#password-form")
+        self.act("close")
+        p.reload()
+        p.wait_for_selector(".hero")
+        self.act("settings")
+        self.act("password")
+        self.assertFalse(p.locator("[name=current_password]").count())
+        for name in ("new_password", "confirm_password"):
+            p.fill(f"[name={name}]", "a brand new phrase")
+        p.click("#password-form [type=submit]")
+        p.wait_for_selector("#password-form", state="detached")
+        self.act("logout")
+        p.wait_for_selector("#login")
+        self.assertNotIn("key", p.locator("#login").inner_text().lower())
+        p.fill("[name=password]", "a brand new phrase")
+        p.click("#login [type=submit]")
+        p.wait_for_selector(".workshop-password")
+        self.assertFalse(self.errors)
 
     def first_cover_width(self):
         image = self.p.locator(".mf-row").first.locator("img[src]")
