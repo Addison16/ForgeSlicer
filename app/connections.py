@@ -1,7 +1,10 @@
 """Per-request catalog settings. Stored overrides replace a complete credential set."""
 
+import hmac
+import json
 import os
 import re
+import secrets
 from contextlib import contextmanager
 from contextvars import ContextVar
 from ipaddress import ip_address
@@ -44,6 +47,22 @@ def env(key):
     if active is not None and key in active:
         return active[key]
     return os.getenv(key, "").strip()
+
+
+_scope_key = secrets.token_bytes(32)
+
+
+class CatalogChanged(ValueError):
+    pass
+
+
+def manyfold_scope(expected=""):
+    """Opaque identity for this process, server and access grant."""
+    value = json.dumps([env(k) for k in _KEYS["manyfold"]]).encode()
+    current = hmac.digest(_scope_key, value, "sha256").hex()[:32]
+    if expected and expected != current:
+        raise CatalogChanged("The Manyfold connection changed. Rescan the library.")
+    return current
 
 
 def address(value):

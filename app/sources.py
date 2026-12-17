@@ -19,7 +19,7 @@ from .connections import env as _env
 PAGE = 18
 MAX_FILE = 80 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
-UA = "ForgeSlice/0.5.0 (self-hosted 3D printing)"
+UA = "ForgeSlice/0.5.1 (self-hosted 3D printing)"
 PRINTABLES = "https://api.printables.com/graphql/"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
 THING = "https://api.thingiverse.com"
@@ -380,24 +380,118 @@ def _thing_card(item):
     )
 
 
-async def _mf_headers(client):
+# Manyfold's list contains model references, not the underlying print files.
+# A browser may request several pages and thumbnails for one library view.
+_mf_token = None
+_mf_token_lock = asyncio.Lock()
+_MF_IMAGES = {"image/jpeg", "image/png", "image/webp"}
+
+
+async def _mf_headers(client, scope=""):
+    global _mf_token
     token = _env("MANYFOLD_TOKEN")
     if not token and _env("MANYFOLD_CLIENT_ID") and _env("MANYFOLD_CLIENT_SECRET"):
-        data = await _json(
-            client,
-            _manyfold() + "/oauth/token",
-            data={
-                "grant_type": "client_credentials",
-                "client_id": _env("MANYFOLD_CLIENT_ID"),
-                "client_secret": _env("MANYFOLD_CLIENT_SECRET"),
-                "scope": "read",
-            },
-        )
-        token = data["access_token"]
+        async with _mf_token_lock:
+            now = time.monotonic()
+            if scope and _mf_token and _mf_token[0] == scope and now < _mf_token[1]:
+                token = _mf_token[2]
+            else:
+                data = await _json(
+                    client,
+                    _manyfold() + "/oauth/token",
+                    data={
+                        "grant_type": "client_credentials",
+                        "client_id": _env("MANYFOLD_CLIENT_ID"),
+                        "client_secret": _env("MANYFOLD_CLIENT_SECRET"),
+                        "scope": "read",
+                    },
+                )
+                token = data["access_token"]
+                # Only the browser's short-lived listing and preview requests reuse
+                # tokens. Connection tests and imports always get a fresh grant.
+                ttl = data.get("expires_in")
+                if scope and isinstance(ttl, int) and ttl > 10:
+                    _mf_token = (scope, now + min(ttl - 10, 120), token)
     headers = {"Accept": MF_ACCEPT}
     if token:
         headers["Authorization"] = "Bearer " + token
     return headers
+
+
+async def manyfold_page(page, scope):
+    if not 1 <= page <= 10000:
+        raise SourceError("Invalid Manyfold page.")
+    async with _session("manyfold", 25) as client:
+        data = await _json(
+            client,
+            _manyfold() + "/models",
+            headers=await _mf_headers(client, scope),
+            params={"page": page},
+        )
+        members = data.get("member")
+        if not isinstance(members, list):
+            raise SourceError("Manyfold did not return a list of models. Check read access.")
+        total = data.get("totalItems")
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            total = None
+        # Never request a URL supplied by a page. Manyfold's Hydra view tells us
+        # only whether another page exists. Construct its path locally.
+        view = data.get("view")
+        more = (
+            bool(view.get("next"))
+            if isinstance(view, dict)
+            else (total is not None and page * len(members) < total)
+        )
+        items = []
+        for row in members:
+            try:
+                if isinstance(row, dict):
+                    items.append(_mf_card(row))
+            except (SourceError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if members and not items:
+            raise SourceError("Manyfold returned unreadable model entries.")
+        return dict(items=items, total=total, more=bool(members) and more, scope=scope)
+
+
+async def manyfold_cover(key, scope):
+    """Fetch only an explicitly listed raster cover on the configured model origin."""
+    if not MF_ID.fullmatch(key):
+        raise SourceError("Invalid Manyfold ID.")
+    async with _session("manyfold", 12) as client:
+        headers = await _mf_headers(client, scope)
+        base = _manyfold() + "/models/" + key
+        model = await _json(client, base, headers=headers)
+        if _mf_id(model) != key or model.get("sensitive"):
+            return None
+        choice = (model.get("preview_file") or {}).get("@id")
+        images = [
+            p
+            for p in model.get("hasPart", [])
+            if isinstance(p, dict) and p.get("encodingFormat") in _MF_IMAGES
+        ]
+        if not images:
+            return None
+        selected = next((p for p in images if p.get("@id") == choice), images[0])
+        part = await _json(client, base + "/model_files/" + _mf_id(selected), headers=headers)
+        if part.get("encodingFormat", selected["encodingFormat"]) not in _MF_IMAGES:
+            return None
+        limit = 4 * 1024 * 1024
+        if int(part.get("contentSize") or 0) > limit:
+            return None
+        url = _mf_download(base, part["contentUrl"])
+        async with client.stream(
+            "GET", url, headers={**headers, "Accept": "image/jpeg, image/png, image/webp"}
+        ) as response:
+            _check_response(response)
+            if response.headers.get("content-type", "").split(";")[0].strip().lower() not in _MF_IMAGES:
+                return None
+            raw = bytearray()
+            async for block in response.aiter_bytes(65536):
+                raw.extend(block)
+                if len(raw) > limit:
+                    return None
+        return bytes(raw)
 
 
 def _mf_id(item):

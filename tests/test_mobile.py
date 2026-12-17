@@ -86,7 +86,9 @@ class Mobile(unittest.TestCase):
             is_mobile=True,
             # Intercepted catalog fixtures must be isolated from the PWA fetch handler.
             service_workers="block"
-            if self._testMethodName.startswith(("test_partial_search", "test_nexprint", "test_featured"))
+            if self._testMethodName.startswith(
+                ("test_partial_search", "test_nexprint", "test_featured", "test_manyfold_library")
+            )
             else "allow",
         )
         self.addCleanup(p.close)
@@ -110,6 +112,93 @@ class Mobile(unittest.TestCase):
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
 
+    def first_cover_width(self):
+        image = self.p.locator(".mf-row").first.locator("img[src]")
+        return image.evaluate("async img => { await img.decode(); return img.naturalWidth }")
+
+    def test_manyfold_library_scan(self):
+        p = self.p
+        calls = []
+        covers = []
+        fresh = False
+
+        def model(j):
+            name = "A unique spool" if j == 42 else f"Clip {j}"
+            return dict(
+                provider="manyfold",
+                id=str(j),
+                title=name,
+                creator="",
+                url=f"http://catalog.invalid/models/{j}",
+            )
+
+        def catalog(route):
+            params = parse_qs(urlsplit(route.request.url).query)
+            page = int(params["page"][0])
+            calls.append(page)
+            if fresh:
+                return route.fulfill(json=dict(items=[model(100)], total=1, scope="fixture", more=False))
+            if page > 1:
+                self.assertEqual(params["scope"], ["fixture"])
+            if page == 2 and calls.count(2) == 1:
+                return route.fulfill(status=503, json={"detail": "Catalog unavailable"})
+            # Adjacent pages overlap by one entry.
+            start = (page - 1) * 3
+            items = [model(j) for j in range(max(1, start), start + 4)]
+            return route.fulfill(json=dict(items=items, total=42, more=page < 14, scope="fixture"))
+
+        def cover(route):
+            covers.append(urlsplit(route.request.url).path.split("/")[-1])
+            if covers[-1] == "1":
+                return route.fulfill(
+                    path=str(ROOT / "static" / "gallery" / "axis.webp"), content_type="image/webp"
+                )
+            return route.fulfill(status=204)
+
+        p.route("**/api/manyfold/models?**", catalog)
+        p.route("**/api/manyfold/cover/**", cover)
+        p.click('nav a[href="#library"]')
+        self.act("mf-browse")
+        p.wait_for_selector(".empty")
+        self.act("connect-catalog", "manyfold")
+        p.fill("#catalog-form [name=url]", "http://catalog.invalid")
+        p.click("#catalog-form [value=save]")
+        p.wait_for_selector('#mf-message:has-text("Catalog unavailable")')
+        self.assertEqual(p.locator(".mf-row").count(), 3)
+        self.assertGreater(self.first_cover_width(), 0)
+        self.act("mf-scan")
+        p.wait_for_selector('.mf-row[data-v="6"]')
+        self.act("mf-pause")
+        p.wait_for_selector('#mf-status:has-text("Paused")')
+        self.assertIn("Resume", p.inner_text("#mf-scan-action"))
+        self.act("mf-scan")
+        p.wait_for_selector('#mf-status:has-text("42 models")')
+        self.assertEqual(calls.count(1), 1)
+        self.assertFalse(p.is_visible("#mf-progress"))
+        self.assertEqual(p.locator(".mf-row").count(), 40)
+        self.assertNotIn("40", covers)
+        self.act("mf-more")
+        self.assertEqual(p.locator(".mf-row").count(), 42)
+        p.fill("#mf-query", "spool UNIQUE")
+        self.assertEqual(p.locator(".mf-row").count(), 1)
+        self.assertIn("A unique spool", p.inner_text(".mf-row"))
+        p.fill("#mf-query", "no match")
+        self.act("mf-clear")
+        self.act("mf-sort")
+        self.assertEqual(p.locator(".mf-row").first.get_attribute("data-v"), "42")
+        for width in (320, 390, 844):
+            p.set_viewport_size({"width": width, "height": 720})
+            self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), width)
+        self.assertEqual(covers.count("1"), 1)
+        fresh = True
+        self.act("mf-scan")
+        p.wait_for_selector('.mf-row[data-v="100"]')
+        self.assertEqual(p.locator(".mf-row").count(), 1)
+        self.act("library")
+        p.wait_for_selector("#localQ")
+        self.assertEqual(p.locator('[data-action="local"]').count(), 0)
+        self.assertFalse(self.errors)
+
     def test_manyfold_connect_import_and_slice(self):
         # Exercise the actual HTTP adapter and storage against an isolated catalog.
         class Catalog(BaseHTTPRequestHandler):
@@ -121,14 +210,31 @@ class Mobile(unittest.TestCase):
                 base = "/models/axis"
                 part = base + "/model_files/first"
                 raw = base + "/raw/axis.stl"
-                model = {"@id": base, "name": "Axis", "hasPart": [{"@id": part, "name": "axis.stl"}]}
+                cover = base + "/model_files/photo"
+                image = base + "/raw/axis.webp"
+                model = {
+                    "@id": base,
+                    "name": "Axis",
+                    "hasPart": [
+                        {"@id": part, "name": "axis.stl"},
+                        {"@id": cover, "name": "axis.webp", "encodingFormat": "image/webp"},
+                    ],
+                }
                 if self.headers.get("Authorization") != "Bearer local-test-only":
                     return self.send_error(401)
                 if path == raw:
                     body = (ROOT / "samples" / "axis.stl").read_bytes()
                     content_type = "model/stl"
+                elif path == image:
+                    body = (ROOT / "static" / "gallery" / "axis.webp").read_bytes()
+                    content_type = "image/webp"
                 else:
-                    data = {"/models": {"member": [model]}, base: model, part: {"contentUrl": raw}}
+                    data = {
+                        "/models": {"member": [{"@id": base, "name": "Axis"}]},
+                        base: model,
+                        part: {"contentUrl": raw},
+                        cover: {"contentUrl": image},
+                    }
                     if (
                         path not in data
                         or self.headers.get("Accept") != "application/vnd.manyfold.v0+json"
@@ -176,15 +282,29 @@ class Mobile(unittest.TestCase):
         self.assertNotIn("local-test-only", p.content() + p.evaluate("JSON.stringify(localStorage)"))
         self.act("close")
         p.click('nav a[href="#discover"]')
-        self.act("source", "manyfold")
         p.fill("#search input", "Axis")
-        p.click("#search [type=submit]")
-        self.act("remote", "0")
+        self.act("source", "manyfold")
+        p.wait_for_selector('#hit-grid [data-action=remote]:has-text("Axis")')
+        self.act("clear")
+        self.act("source", "manyfold")
+        p.wait_for_selector("[data-action=mf-open][data-v=axis]")
+        self.assertEqual(self.first_cover_width(), 384)
+        p.fill("#mf-query", "Axis")
+        self.act("mf-open", "axis")
         self.act("take-file", "0")
         p.wait_for_selector("#fitmsg.good")
         p.click("#slice")
         p.wait_for_selector("#slider", timeout=45000)
         self.assertEqual(p.locator("#slider").get_attribute("max"), "100")
+        p.click('nav a[href="#library"]')
+        self.act("mf-browse")
+        p.wait_for_selector('.mf-saved:has-text("Saved here")')
+        self.act("mf-open", "axis")
+        self.act("take-file", "0")
+        p.wait_for_selector("#fitmsg.good")
+        p.click('nav a[href="#library"]')
+        p.wait_for_selector('#localResults [data-action="local"]')
+        self.assertEqual(p.locator('#localResults [data-action="local"]').count(), 1)
         self.act("settings")
         self.act("connect-catalog", "manyfold")
         self.act("reset-catalog", "manyfold")

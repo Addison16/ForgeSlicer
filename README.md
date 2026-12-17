@@ -6,7 +6,11 @@
 
 [Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
 
-## New in ForgeSlice 0.5.0
+## New in ForgeSlice 0.5.1
+
+Open **Library → Manyfold** to see your [connected collection](docs/sources.md#connecting-your-own-library). You can also tap **Manyfold** in Discover with an empty search box. Browse, sort or search as names load. Tap **Pause**, **Resume** or **Rescan** to control the scan. Choose an STL or 3MF to save it and open Prepare. Your existing files stay under **Library → Saved**.
+
+## ForgeSlice 0.5.0
 
 - **Settings → Search sources → Connect Manyfold** lets you enter a server address, choose read access, test the connection and save it from your phone. **Connect Thingiverse** accepts an app token. Changes take effect immediately. See [catalog setup](docs/sources.md#connecting-your-own-library).
 - **Discover → Featured models** combines Printables features, Thingiverse features when connected and rotating ForgeSlice picks from GitHub. Swipe through models or choose **View all** to filter by site and browse Trending on Nexprint.
@@ -58,7 +62,7 @@ This builds the app and an isolated printer simulator. The first build downloads
 | --- | --- |
 | Discover | Native [catalog search](docs/sources.md) across Printables, Wikimedia Commons and a curated GitHub collection. Connect Thingiverse with an app token or your own Manyfold library. Paste supported model links or import from Files. |
 | Nexprint | [Browse ELEGOO models](docs/nexprint.md) in the app or open the official site. Choose a downloaded STL, 3MF or model ZIP from your phone or an optional read-only Unraid inbox. |
-| Library | Saved originals, locally rendered thumbnails, collections, favorites, license metadata, file downloads and private notes. Six [original sample designs](samples/README.md) ship with the app. |
+| Library | Manyfold browsing and on-demand imports, saved originals, locally rendered thumbnails, collections, favorites, license metadata, file downloads and private notes. Six [original sample designs](samples/README.md) ship with the app. |
 | Prepare | Touch orbit and pinch, preview colors, rotate by axis, scale, fit check, plate selection, copies, automatic placement and orientation. Import [supported OrcaSlicer preset values](docs/orca.md) or save named setups. |
 | Slice | 0.4, 0.6 and 0.8 mm nozzles. PLA, PETG, ABS, ASA and TPU. Layer height, shell, infill, tree or normal supports, adhesion, raft, temperatures, ironing, flow, speed and cost. |
 | Jobs | Background slice queue, cancellation, persistent job history, layer slider, weight, estimated time and cost, G-code downloads and re-slicing. Sending and starting each require a deliberate action. |

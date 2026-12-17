@@ -1,6 +1,7 @@
 """Offline integration tests for source adapters. Do not contact live catalogs in CI."""
 
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -9,8 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+from PIL import Image
 
 from app import sources as s
+from app import thumbnails
 
 
 class Sources(unittest.IsolatedAsyncioTestCase):
@@ -246,6 +249,89 @@ class Sources(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await s.search("thingiverse", "part 1"))[0]["creator"], "Test")
         self.assertEqual(await s.download("thingiverse", "42", "7", self.target), "part.stl")
         self.assertEqual(self.target.read_bytes(), b"model")
+
+    async def test_manyfold_browse_pages_and_grants(self):
+        grants = []
+        self.enterContext(patch.object(s, "_mf_token", None))
+
+        def handler(r):
+            self.assertEqual(r.url.host, "manyfold")
+            if r.url.path == "/oauth/token":
+                self.assertIn(b"scope=read", r.content)
+                grants.append(r)
+                return httpx.Response(200, json={"access_token": "read-only", "expires_in": 300})
+            self.assertEqual(r.headers["Authorization"], "Bearer read-only")
+            self.assertEqual(r.url.path, "/models")
+            self.assertEqual(list(r.url.params), ["page"])
+            number = r.url.params["page"]
+            response = {
+                "member": [None, {}, {"@id": "/models/model-" + number, "name": "Box " + number}],
+                "totalItems": 2,
+                "view": {"next": "https://other.invalid/ignored"} if number == "1" else {},
+            }
+            return httpx.Response(200, json=response)
+
+        self.intercept(handler)
+        first = await s.manyfold_page(1, "library-a")
+        self.assertEqual(first["total"], 2)
+        self.assertEqual([m["id"] for m in first["items"]], ["model-1"])
+        self.assertTrue(first["more"])
+        second = await s.manyfold_page(2, "library-a")
+        self.assertEqual(second["items"][0]["title"], "Box 2")
+        self.assertFalse(second["more"])
+        self.assertEqual(len(grants), 1)
+        await s.manyfold_page(1, "library-b")
+        self.assertEqual(len(grants), 2)
+        for bad in (0, -1, 10001):
+            with self.assertRaises(s.SourceError):
+                await s.manyfold_page(bad, "library-a")
+
+    async def test_manyfold_cover_uses_only_small_local_photos(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (500, 100)).save(buf, format="PNG")
+        base = "/models/key"
+        photo = base + "/model_files/photo"
+        raw = base + "/raw/cover.png"
+        model = {
+            "@id": base,
+            "preview_file": {"@id": photo},
+            "hasPart": [
+                {"@id": base + "/model_files/model", "encodingFormat": "model/stl"},
+                {"@id": base + "/model_files/other", "encodingFormat": "image/jpeg"},
+                {"@id": photo, "encodingFormat": "image/png"},
+            ],
+        }
+        part = {"contentUrl": raw, "contentSize": len(buf.getvalue())}
+        downloads = []
+
+        def handler(r):
+            self.assertEqual(r.url.host, "manyfold")
+            if r.url.path == "/oauth/token":
+                return httpx.Response(200, json={"access_token": "read-only"})
+            self.assertEqual(r.headers["Authorization"], "Bearer read-only")
+            if r.url.path == raw:
+                downloads.append(r)
+                return httpx.Response(200, content=buf.getvalue(), headers={"Content-Type": "image/png"})
+            self.assertIn(r.url.path, (base, photo))
+            return httpx.Response(200, json=model if r.url.path == base else part)
+
+        self.intercept(handler)
+        data = await s.manyfold_cover("key", "test")
+        with Image.open(io.BytesIO(thumbnails.cover(data))) as img:
+            self.assertEqual(img.format, "WEBP")
+            self.assertEqual(img.width, 384)
+        self.assertIsNone(thumbnails.cover(b"not an image"))
+        part["contentUrl"] = "https://other.invalid" + raw
+        with self.assertRaises(s.SourceError):
+            await s.manyfold_cover("key", "test")
+        part.update(contentUrl=raw, contentSize=4194305)
+        self.assertIsNone(await s.manyfold_cover("key", "test"))
+        part["contentSize"] = 1
+        model["sensitive"] = True
+        self.assertIsNone(await s.manyfold_cover("key", "test"))
+        model.update(sensitive=False, hasPart=model["hasPart"][:1])
+        self.assertIsNone(await s.manyfold_cover("key", "test"))
+        self.assertEqual(len(downloads), 1)
 
     async def test_manyfold_local_origin_only(self):
         content_url = "http://manyfold:3214/models/z1/raw/fixture.stl"

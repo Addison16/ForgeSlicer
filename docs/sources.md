@@ -19,14 +19,14 @@ The server caches listing metadata by source for one hour. Refresh can check a s
 | [Wikimedia Commons](https://commons.wikimedia.org/) | Searches 3D files and selects STL results. Opens individual `File:…stl` and `?curid=…` links. Attribution and license are fetched when opening a model. | No key. Full-text search may report a busy server. Use the file link or retry later. |
 | GitHub | A curated inventory of [K1 hardware mods](https://github.com/D3vil-Design/K1-Hardware-Mods), [NASA 3D resources](https://github.com/nasa/NASA-3D-Resources) and [Voron 2](https://github.com/VoronDesign/Voron-2). Try `K1 Max`, `Apollo 11` or `Wago`. | No key. Inventories are cached for one hour. An unavailable repository can be absent from results. |
 | [Thingiverse](https://www.thingiverse.com/developers) | Native search, model pages, files and authorized downloads. | Choose **Connect Thingiverse** and enter an app token from the developer portal or set `THINGIVERSE_TOKEN` in Docker. Access and rate limits depend on your account. |
-| [Manyfold](https://manyfold.app/) | Search your library by name, open a model and pick a printable file. The listing endpoint does not include thumbnails. | Choose **Connect Manyfold** or set `MANYFOLD_URL` in Docker. |
+| [Manyfold](https://manyfold.app/) | Browse in **Library → Manyfold**, search by name in Discover or open a model to choose a printable file. | Choose **Connect Manyfold** or set `MANYFOLD_URL` in Docker. |
 
 ## Connecting your own library
 
-1. Open **Settings → Search sources → Connect Manyfold** or tap **Manyfold** in Discover before it is configured.
+1. Open **Library → Manyfold → Connect Manyfold**. You can also connect under **Settings → Search sources** or tap **Manyfold** in Discover.
 2. Enter the server address including the port. Use the Unraid LAN address and Manyfold's published port or a private HTTPS hostname. For example, `http://manyfold:3214` works if the web container shares a Docker network with a service named `manyfold` listening on that port. Leave off `/api` and `/models`. Inside Docker, `localhost` points to the ForgeSlice container.
 3. Select **Public library** for anonymous access. For private files, select **Access token** or **OAuth client ID and secret**. You can create a read-only client under `/oauth/applications` on Manyfold. Use a dedicated account with read access. Protect both connections with HTTPS when using credentials.
-4. Tap **Test connection** to request a model listing without saving. Tap **Save** to use these settings immediately. Go to **Discover → Manyfold**, search for a model, select it and choose an STL or 3MF.
+4. Tap **Test connection** to request a model listing without saving. Tap **Save** to use these settings immediately. Open **Library → Manyfold** to browse the catalog.
 5. Use **Edit Manyfold** to update the address. If you change servers, choose public access or supply new credentials. **Disconnect** keeps previously imported files. If Docker supplied a default, **Restore Docker settings** brings it back.
 
 Saved app settings replace all Docker defaults for that catalog. The token or client secret is stored in the server's SQLite database without additional encryption. It is never returned to the phone. Treat the data directory and backups as private. All signed-in users of this installation share the connection.
@@ -36,6 +36,15 @@ For deployment defaults use `.env` with `MANYFOLD_URL` and, if required, `MANYFO
 If listing works but downloads fail, check your instance's `/api` documentation for v0 JSON-LD models, file metadata and raw downloads. Manyfold must return raw links under the configured origin and model path. Use that exact trusted origin in the address field so the app keeps credentials on the right host. To open **Original** on your phone, use an address that both the phone and ForgeSlice can reach.
 
 An optional `FORGESLICE_CATALOG_PROXY` supplied to the container accepts a trusted HTTP or HTTPS proxy URL for public catalogs. Leave it unset for direct access. Manyfold always connects directly. Generic proxy environment variables are ignored by the catalog adapters. If a private CA is required, mount your trusted CA bundle read-only and point `SSL_CERT_FILE` to that path inside the container. TLS verification stays on.
+
+## Browsing Manyfold
+
+**Library → Manyfold** starts reading model names from your connected server. Tap **Manyfold** in Discover with an empty search box for the same view. With a search term, Discover asks Manyfold for matches directly.
+
+- Browse the first page while the remaining names load. Use **Pause** and **Resume** on a slow connection. The counter shows how many models ForgeSlice has found. Search and sort apply to the names loaded so far. Tap **Show more** to see the next 40 matches.
+- Cover photos load near the screen. ForgeSlice requests small JPEG, PNG or WebP files from the same Manyfold server and shows a cube if a photo is unavailable.
+- Tap a model and choose an STL or 3MF to save it under **Saved** and open **Prepare**. **Saved here** means you have already imported a file from that model. If you choose the same file again, ForgeSlice opens the saved copy.
+- Leaving this view stops the scan. Reopen it or tap **Rescan** after adding models to Manyfold. This refreshes the catalog that Manyfold already knows about. If a file is missing there, have Manyfold index it first. Scans never trigger filesystem indexing, bulk imports or printing.
 
 ## What the server accepts
 

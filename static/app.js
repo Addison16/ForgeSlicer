@@ -1,3 +1,4 @@
+import { manyfoldBrowser } from './manyfold.js'
 import { catalogConnections } from './connections.js'
 import { featuredModels } from './featured.js'
 import { operations } from './operations.js'
@@ -225,6 +226,7 @@ function login() {
     ${formBtn('Sign in', 'arrow-right')}<details><summary>Where is my key?</summary><p>Use your configured ForgeSlice password. On a new installation without a password, look for the first sign-in key in your container log or /data/access-key.</p></details></form>`
 }
 function clean() {
+  manyfold.unmount()
   studio.unmount()
   nex.unmount()
   viewer?.dispose()
@@ -323,6 +325,10 @@ function sourcesBar() {
     .join('')
 }
 function homePicks() {
+  if (source === 'manyfold') {
+    $('#results').innerHTML = empty('library', 'Your Manyfold library', 'Browse all models or enter a name above.', btn('mf-browse', 'Browse Manyfold', 'library', 'primary'))
+    return
+  }
   const items = db.samples
     .filter((m) => m.id !== 'helix')
     .sort(
@@ -451,7 +457,8 @@ async function openRemote(m) {
   sheet(m.title, spinner)
   const heading = $('.sheethead', modal)
   try {
-    const detail = await api('detail?' + params({ provider: m.provider, model_id: m.id }))
+    const detail = await api('detail?' + params({ provider: m.provider, model_id: m.id, ...(m.scope ? {scope: m.scope} : {}) }))
+    if (m.scope) Object.assign(detail, {scope: m.scope, image: m.image})
     if (modal.open && heading.isConnected) remoteDetail(detail)
   } catch (e) {
     if (modal.open && heading.isConnected) unsupported(e, m.url)
@@ -468,10 +475,15 @@ function remoteDetail(m) {
   )
 }
 function library() {
+  const remote = routeId === 'manyfold'
   page.innerHTML =
     title('Library', uploadBtn('Import', 'compact primary')) +
-    `<div class="searchbar">${i('search')}<input type="search" id="localQ" placeholder="Search your library" aria-label="Search library" value="${esc(localQ)}"></div>
-  <div class="rail" id="filters"></div><div id="localResults"></div>`
+    `<div class="library-tabs" role="group" aria-label="Library source">
+      ${btn('library','Saved','hard-drive','','','aria-pressed="' + !remote + '"')}
+      ${btn('mf-browse','Manyfold','library','','','aria-pressed="' + remote + '"')}</div>`
+  if (remote) return manyfold.mount()
+  page.insertAdjacentHTML('beforeend', `<div class="searchbar">${i('search')}<input type="search" id="localQ" placeholder="Search your library" aria-label="Search library" value="${esc(localQ)}"></div>
+  <div class="rail" id="filters"></div><div id="localResults"></div>`)
   showLibrary()
 }
 function showLibrary() {
@@ -525,13 +537,13 @@ function details(m, isSample) {
   ${file ? `<div class="row equal"><a class="button" href="/api/models/${file.id}/download" download>${i('download')} File</a>${btn('edit-model', 'Edit', 'pencil', '', file.id)}${ib('del-model', 'trash-2', 'Delete model', file.id, 'icon danger')}</div>` : ''}`,
   )
 }
-async function take(provider, model_id, file_id = '') {
+async function take(provider, model_id, file_id = '', scope = '') {
   const found = db.models.find(
     (x) => x.provider === provider && x.source_id === model_id && x.source_file === file_id &&
       (provider !== 'manyfold' || x.url === db.connections.manyfold.url + '/models/' + model_id),
   )
   if (found) return found
-  const m = await api('import', { provider, model_id, file_id })
+  const m = await api('import', { provider, model_id, file_id, ...(scope ? {scope} : {}) })
   db.models.unshift(m)
   return m
 }
@@ -1222,7 +1234,7 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.0 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.1 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
@@ -1264,6 +1276,9 @@ const featured = featuredModels({
   $, api, btn, ib, esc, i, page, navTo, current: () => db, getLS, saveLS, date, thumb,
   openModel: openRemote, nex, toast, report,
 })
+const manyfold = manyfoldBrowser({
+  $, api, btn, ib, i, esc, empty, page, current: () => db, note, report, openModel: openRemote,
+})
 const connections = catalogConnections({
   $, api, esc, btn, opt, sheet, toast, close, confirmAction, current: () => db,
   updated: (id, response, visible) => {
@@ -1273,16 +1288,23 @@ const connections = catalogConnections({
     featured.reset()
     if (source === id && !find('providers', id)?.enabled) source = 'all'
     if (route === 'settings') settings()
+    if (id === 'manyfold' && route === 'library' && routeId === 'manyfold') library()
     if (visible && route === 'discover' && !routeId) {
       source = find('providers', id)?.enabled ? id : 'all'
       searchPage = 1
       query = ''
+      if (source === 'manyfold') {
+        source = 'all'
+        return navTo('library/manyfold')
+      }
       discover()
     }
   },
 })
 const actions = {
   ...connections.actions,
+  ...manyfold.actions,
+  'mf-browse': () => navTo('library/manyfold'),
   ...featured.actions,
   ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast}),
   ...studio.actions,
@@ -1325,6 +1347,7 @@ const actions = {
       sheet(s.name, note(esc(s.hint)) + btn('settings', 'Open settings', 'settings', 'wide'))
       return
     }
+    if (v === 'manyfold' && !$('#search input').value.trim()) return navTo('library/manyfold')
     source = v
     searchPage = 1
     sourcesBar()
@@ -1358,8 +1381,9 @@ const actions = {
   remote: (v) => openRemote(entries[v]),
   'take-file': async (v) => {
     const r = activeRemote
-    const m = await take(r.provider, r.id, r.files[v].id)
-    if (modal.open) startDraft(m)
+    const heading = $('.sheethead', modal)
+    const m = await take(r.provider, r.id, r.files[v].id, r.scope)
+    if (modal.open && heading?.isConnected) startDraft(m)
   },
   favorite: async (v) => {
     const m = await lookup(v)

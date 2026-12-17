@@ -91,6 +91,38 @@ class Api(unittest.TestCase):
         payload = dict(machine="k1max", name="Test K1 Max", url="http://printer.invalid:7125")
         return self.ok(client.post("/api/printers", json={**payload, **changes}))
 
+    def test_manyfold_library_private_and_scoped(self):
+        self.enterContext(
+            patch.dict(os.environ, {"MANYFOLD_URL": "http://one", "MANYFOLD_TOKEN": "private-key"})
+        )
+        client = self.connected()
+        guest = self.client()
+        listing = "/api/manyfold/models"
+        cover = "/api/manyfold/cover/key"
+        for path in (listing, cover):
+            self.assertEqual(guest.get(path).status_code, 401)
+        data = {"member": [{"name": "Box", "@id": "/models/key"}], "totalItems": 1}
+        upstream = self.enterContext(patch.object(main.sources, "_json", return_value=data))
+        self.assertEqual(client.get(listing + "?page=0").status_code, 400)
+        page = self.ok(client.get(listing))
+        self.assertNotIn("private-key", json.dumps(page))
+        scope = page["scope"]
+        self.assertTrue(scope)
+        self.assertEqual(page["items"][0]["url"], "http://one/models/key")
+        self.ok(
+            client.post("/api/connections/manyfold/save", json={"url": "http://other", "auth": "public"})
+        )
+        old = dict(provider="manyfold", model_id="key", scope=scope)
+        self.assertEqual(client.get(listing, params=dict(page=2, scope=scope)).status_code, 409)
+        self.assertEqual(client.get(cover, params=dict(scope=scope)).status_code, 204)
+        self.assertEqual(client.get("/api/detail", params=old).status_code, 409)
+        self.assertEqual(client.post("/api/import", json=old).status_code, 409)
+        self.assertEqual(upstream.await_count, 1)
+        new = self.ok(client.get(listing))
+        self.assertNotEqual(new["scope"], scope)
+        self.assertEqual(new["items"][0]["url"], "http://other/models/key")
+        self.assertNotIn("Authorization", upstream.await_args.kwargs["headers"])
+
     def test_manyfold_change_test_reset_and_redaction(self):
         route = "/api/connections/manyfold/"
         self.enterContext(

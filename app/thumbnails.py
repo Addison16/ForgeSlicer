@@ -4,11 +4,12 @@ Project validated triangles, scan-convert at pixel centers and keep only the
 nearest face per pixel. The low-resolution preview never changes print data.
 """
 
+import io
 import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from . import mesh
 
@@ -225,3 +226,19 @@ def render(path: Path, target: Path) -> dict:
     image = Image.fromarray(pixels).resize((_OUTPUT, _OUTPUT), Image.Resampling.LANCZOS)
     image.save(target, format="WEBP", quality=90)
     return info
+
+
+def cover(data):
+    """Decode one frame of a bounded raster photo, stripping embedded metadata."""
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as src:
+            if src.width * src.height > 16_000_000:
+                return None
+            src.thumbnail((384, 384))
+            img = ImageOps.exif_transpose(src).convert("RGB")
+            img.info.clear()
+            buf = io.BytesIO()
+            img.save(buf, format="WEBP", quality=82)
+            return buf.getvalue()
+    except (Image.DecompressionBombError, OSError, ValueError, SyntaxError):
+        return None

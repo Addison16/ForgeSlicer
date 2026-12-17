@@ -8,6 +8,7 @@ export function catalogConnections(ui) {
     return `<div class="divided"><div class="row"><strong class="grow">${esc(site.name)}</strong>
       <span class="pill ${site.enabled ? 'ready' : ''}">${site.enabled ? (config ? 'Configured' : 'Enabled') : 'Setup needed'}</span></div>
       <p>${esc(hint)}</p>
+      ${site.id === 'manyfold' && site.enabled ? btn('mf-browse', 'Browse Manyfold', 'library', 'wide primary') : ''}
       ${config ? btn('connect-catalog', (site.enabled ? 'Edit ' : 'Connect ') + site.name, site.enabled ? 'pencil' : 'plus', 'wide', site.id) : ''}</div>`
   }
   function secret(name, label) {

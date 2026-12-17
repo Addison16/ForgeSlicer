@@ -19,7 +19,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile, WebSocket
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -279,6 +279,11 @@ async def guard(request: Request, call_next):
     return response
 
 
+@app.exception_handler(connections.CatalogChanged)
+async def catalog_changed(req, exc):
+    return fail(409, str(exc))
+
+
 @app.exception_handler(ValueError)
 async def value_error(req, exc):
     return fail(400, str(exc)[:600] or "Unable to process your request.")
@@ -367,7 +372,7 @@ def system_info():
     jobs = records("jobs")
     runtime = plugins.interpreter()
     return {
-        "version": "0.5.0",
+        "version": "0.5.1",
         "orca": info["installed"],
         "desktop": info["studio"],
         "connected": bool(studio.sessions),
@@ -577,6 +582,31 @@ async def featured_listing(provider, refresh):
     }
 
 
+@app.get("/api/manyfold/models")
+async def manyfold_models(page: int = 1, scope: str = ""):
+    with connections.use():
+        return await sources.manyfold_page(page, connections.manyfold_scope(scope))
+
+
+cover_slots = asyncio.Semaphore(3)
+
+
+@app.get("/api/manyfold/cover/{key}")
+async def manyfold_cover(key: str, scope: str):
+    # A missing photo must never prevent browsing or disclose raw catalog errors.
+    try:
+        async with asyncio.timeout(18), cover_slots:
+            with connections.use():
+                data = await sources.manyfold_cover(key, connections.manyfold_scope(scope))
+            if data:
+                image = await asyncio.to_thread(thumbnails.cover, data)
+                if image:
+                    return Response(image, media_type="image/webp")
+    except (TimeoutError, ValueError):
+        pass
+    return Response(status_code=204)
+
+
 @app.get("/api/search")
 async def search(provider: str, q: str, page: int = 1):
     if not q.strip() or len(q) > 128 or page < 1 or page > 100:
@@ -591,9 +621,11 @@ async def timeout_error(req, exc):
 
 
 @app.get("/api/detail")
-async def detail(provider: str = "", model_id: str = "", url: str = ""):
+async def detail(provider: str = "", model_id: str = "", url: str = "", scope: str = ""):
     if url:
         provider, model_id = sources.parse_link(url)
+    if provider == "manyfold" and scope:
+        connections.manyfold_scope(scope)
     async with asyncio.timeout(40):
         return await sources.detail(provider, model_id)
 
@@ -693,10 +725,13 @@ class ImportModel(Input):
     provider: str
     model_id: str
     file_id: str = ""
+    scope: str = ""
 
 
 @app.post("/api/import")
 async def import_model(b: ImportModel):
+    if b.provider == "manyfold" and b.scope:
+        connections.manyfold_scope(b.scope)
     with tempfile.TemporaryDirectory(dir=DATA) as d:
         path = Path(d) / "download"
         if b.provider == "sample":

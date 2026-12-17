@@ -1992,3 +1992,94 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 #catalog-result:not(:empty) {margin: 14px 0; color: var(--green); font-weight: 650; font-size: 14px;}
 #catalog-form small {line-height: 1.5;}
 #catalog-form .row button {min-height: 52px;}
+
+/* Local models and the connected Manyfold library */
+.library-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 0 0 14px;
+  padding: 4px;
+  border-radius: 16px;
+  background: #1b1d22;
+  gap: 4px;
+}
+.library-tabs button {
+  min-height: 44px;
+  border-radius: 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 14px;
+  color: var(--sub);
+}
+.library-tabs [aria-pressed=true] {
+  background: #34363c;
+  border-color: #ffffff0d;
+  color: var(--text);
+  box-shadow: 0 1px 5px #0003;
+}
+.library-tabs [aria-pressed=true] .ic,
+#manyfold-library [aria-pressed=true] .ic { color: var(--orange) }
+.mf-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 15px 0;
+}
+.mf-summary strong { font-size: 15px; display: block; line-height: 1.28 }
+.mf-summary small { display: block; margin-top: 3px; font-size: 12px; color: var(--sub) }
+.mf-summary .compact { min-height: 44px; font-size: 13px; padding: 0 12px }
+.mf-summary .ic { width: 18px }
+#mf-progress { width: 100%; height: 4px; margin: -6px 0 16px; accent-color: var(--orange) }
+#mf-progress[hidden] { display: none }
+#mf-progress::-webkit-progress-bar { background: var(--line); border-radius: 8px }
+#mf-progress::-webkit-progress-value { background: var(--orange); border-radius: 8px }
+.mf-rows { display: grid; gap: 9px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)) }
+.mf-row {
+  display: flex;
+  text-align: left;
+  min-width: 0;
+  gap: 13px;
+  border-radius: 17px;
+  background: var(--surface);
+  border: 1px solid #ffffff09;
+  padding: 10px 13px 10px 10px;
+}
+.mf-row > .ic { color: #81848b }
+.mf-row strong {
+  font-size: 15px;
+  letter-spacing: -.02em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.mf-row small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--sub);
+  font-size: 12px;
+  margin: 5px 0 0;
+  line-height: 1.4;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.mf-row .mf-saved { color: var(--green) }
+.mf-cover.thumbnail { width: 62px; height: 62px; flex: none; border-radius: 12px }
+.mf-cover img:not([src]) { opacity: 0 }
+.mf-cover.shade-0 { color:#ffb078; background:linear-gradient(140deg,#50362a,#302723) }
+.mf-cover.shade-1 { color:#7bddc1; background:linear-gradient(140deg,#23453f,#1e302d) }
+.mf-cover.shade-2 { color:#b7a2ff; background:linear-gradient(140deg,#393254,#292535) }
+.mf-cover.shade-3 { color:#97caff; background:linear-gradient(140deg,#293c55,#1e2835) }
+.mf-cover.shade-4 { color:#f6cf76; background:linear-gradient(140deg,#47391e,#30291c) }
+#mf-footer { margin-top: 14px }
+[data-action=mf-browse].wide { margin-bottom: 9px }
+@media (max-width: 350px) {
+  .mf-row { gap: 10px }
+  .mf-cover.thumbnail { width: 52px; height: 52px }
+  .mf-summary .compact { padding: 0 9px; gap: 5px }
+  .mf-summary strong { font-size: 14px }
+  .library-tabs button { padding: 0 6px }
+}

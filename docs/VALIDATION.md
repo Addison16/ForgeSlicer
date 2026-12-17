@@ -1,4 +1,14 @@
-# ForgeSlice 0.5.0 verification
+# ForgeSlice 0.5.1 verification
+
+Local Linux checks passed with Chromium and OrcaSlicer 2.5.4 (136 tests and two sample checks). All 14 mobile tests passed in WebKit. Both browsers also passed the expanded Manyfold checks for authenticated covers and Discover search.
+
+- A 42-model fixture spans 14 overlapping pages. The phone tests check partial results after an outage, retry, pause and resume, duplicate removal, search, sort, more results, replacement on rescan and layout at 320, 390 and 844 pixels. Browsing by itself leaves Saved empty.
+- A token-protected local HTTP fixture exercises the Manyfold adapter, cover decoding, selecting an STL, importing it into Prepare and slicing the 100-layer cube. Opening the same file again leaves one saved copy.
+- Server tests cover guest access, rejecting stale selections after changing servers, OAuth reuse for one connected library and cover size, type and origin checks.
+
+These tests use controlled catalogs and simulated hardware. An actual Manyfold server, physical phone and printer remain deployment checks.
+
+## ForgeSlice 0.5.0 verification
 
 The local Linux run passed 130 checks with Chromium and OrcaSlicer 2.5.4, two sample checks and all 13 phone tests in WebKit.
 
