@@ -27,6 +27,7 @@ with sync_playwright() as pw:
     page.click("#login [type=submit]")
     page.click("[data-action=settings]")
     page.click("[data-action=studio]")
+    expect(page.locator("#plugin-list")).to_contain_text("All desktop accounts", timeout=15000)
     # This file is only a comment. Verify both sides of the shared folder.
     with page.expect_file_chooser() as chooser:
         page.click("[data-action=stage-plugin]")
@@ -54,9 +55,18 @@ with sync_playwright() as pw:
     page.wait_for_function("""() => [...document.querySelectorAll('.studio-bar')].every(
         bar => bar.getBoundingClientRect().right <= window.innerWidth && bar.scrollWidth <= bar.clientWidth
     )""")
+    expect(page.locator("#desk-coach")).to_contain_text("Choose a local file")
+    page.click('[data-action=guide-step][data-v="1"]')
+    expect(page.locator("#desk-coach")).to_contain_text("/exchange/staging_test.py")
+    page.click("[data-action=studio]")
+    page.click("[data-action=plugin-help][data-v=cloud]")
+    page.click("[data-action=connect-studio][data-v=cloud]")
+    expect(page.locator("#desk-coach")).to_contain_text("Sign in inside Orca")
+    expect(page.locator("#desk-status")).to_have_text("Orca desktop")
     page.click("[data-action=zoom]")
     page.set_viewport_size({"width": 844, "height": 390})
     page.click("[data-action=zoom]")
+    page.click("[data-action=guide-end]")
     page.click("[data-action=exchange]")
     page.wait_for_selector("[data-action=exchange].wide")
     page.click("[data-action=close]")

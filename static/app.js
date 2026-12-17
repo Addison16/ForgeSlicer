@@ -1,3 +1,4 @@
+import { makerLink } from './plugin-guide.js'
 import { printerConsole } from './console.js'
 import { printCodeUI } from './print-code.js'
 import { manyfoldBrowser } from './manyfold.js'
@@ -384,16 +385,21 @@ function discover() {
   else homePicks()
 }
 function sourcesBar() {
-  $('#sources').innerHTML = [{ id: 'all', name: 'All sites', enabled: true }, ...db.providers]
-    .map((s) =>
-      btn(
+  $('#sources').innerHTML = [
+    { id: 'all', name: 'All sites', enabled: true },
+    { id: 'maker', name: 'MakerWorld' },
+    ...db.providers,
+  ]
+    .map((s) => {
+      if (s.id === 'maker') return btn('plugin-help', s.name, 'box', 'chip', s.id)
+      return btn(
         'source',
         esc(s.name),
         s.browser ? 'arrow-up-right' : s.enabled ? (s.id === 'all' ? 'globe' : '') : 'lock-keyhole',
         'chip' + (source === s.id ? ' selected' : ''),
         s.id,
-      ),
-    )
+      )
+    })
     .join('')
 }
 function homePicks() {
@@ -422,6 +428,12 @@ async function doSearch(force = true, retry = false) {
     return
   }
   if (/^https?:\/\//i.test(query)) {
+    const maker = makerLink(query)
+    if (maker) {
+      query = ''
+      homePicks()
+      return studio.showPlugins('maker', maker)
+    }
     if (nexModel(query)) {
       nex.open(query)
       query = ''
@@ -1232,13 +1244,15 @@ function pickPrinter() {
           p.id,
         ),
       )
-      .join('') + btn('add-printer', 'Add another printer', 'plus', 'wide'),
+      .join('') + btn('add-printer', 'Add another printer', 'plus', 'wide') +
+      btn('plugin-help', 'Bambu Lab in Orca', 'monitor', 'wide', 'bambu'),
   )
 }
 function printerForm(id = '', mid = '') {
   const p = find('printers', id) || { machine: mid || draft?.machine || 'k1max' }
   sheet(
     id ? 'Edit printer' : 'Add printer',
+    (id ? '' : btn('plugin-help', 'Connect Bambu Lab in Orca', 'monitor', 'listbtn', 'bambu')) +
     `<form id="printer" data-id="${id}">
     ${field('Printer name', 'name', p.name || machine(p.machine).name.replace('Creality ', ''), 'Workshop K1 Max', 'text', 'maxlength="60" required')}
     <label>SimpleAF machine<select name="machine">${db.machines.map((m) => opt(m.id, m.name, p.machine)).join('')}</select></label>

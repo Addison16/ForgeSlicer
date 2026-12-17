@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import (
     __version__,
     connections,
+    desktop_plugins,
     extensions,
     manyfold,
     mesh,
@@ -524,6 +525,27 @@ def remove_addon(key: str):
 @app.websocket("/api/studio/screen")
 async def studio_screen(ws: WebSocket):
     await studio.connect(ws, session_id(ws), updates.locked)
+
+
+@app.get("/api/studio/plugins")
+def installed_plugins():
+    if not studio.ready():
+        return {"available": False}
+    return desktop_plugins.inventory(studio.WIRE)
+
+
+@app.get("/api/studio/makerworld")
+def makerworld_review():
+    return plugins.maker_review()
+
+
+@app.post("/api/studio/makerworld")
+async def stage_makerworld(sha256: str = Form(...)):
+    studio.require_ready()
+    with tempfile.TemporaryDirectory(dir=DATA) as d:
+        path = Path(d) / "plugin"
+        await plugins.maker_download(path, sha256)
+        return await asyncio.to_thread(studio.export_file, path, plugins.MAKER_NAME, True, sha256)
 
 
 @app.post("/api/studio/inspect")

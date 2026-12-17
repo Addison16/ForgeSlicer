@@ -94,6 +94,7 @@ class Mobile(unittest.TestCase):
             service_workers="block"
             if self._testMethodName.startswith(
                 (
+                    "test_plugin_",
                     "test_jobs_refresh",
                     "test_partial_search",
                     "test_nexprint",
@@ -622,6 +623,127 @@ class Mobile(unittest.TestCase):
         }""")
         p.wait_for_selector('[data-action="connect-studio"]')
         self.assertTrue(p.locator('[data-action="exchange"]').is_visible())
+        self.assertFalse(self.errors)
+
+    def test_plugin_shortcuts(self):
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 700})
+        p.fill("#search input", "K1 & X1+")
+        self.act("plugin-help", "maker")
+        p.wait_for_selector(".plug-phone")
+        self.assertEqual(
+            p.locator(".plug-phone a").get_attribute("href"),
+            "https://makerworld.com/en/search/models?keyword=K1%20%26%20X1%2B",
+        )
+        self.assertTrue(p.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth"))
+        self.assertIn("Activate", p.locator(".plug-steps").inner_text())
+        self.act("maker-review")
+        p.wait_for_selector(".fingerprint")
+        self.assertIn("Royrdan", p.locator(".plug-file").inner_text())
+        self.assertFalse(p.locator('[data-action="confirm-maker"]').count())
+        self.act("close")
+        url = "https://makerworld.com/en/models/1512-test#profileId-25"
+        p.fill("#search input", url)
+        p.click("#search button")
+        p.wait_for_selector(".plug-phone")
+        self.assertEqual(p.locator(".plug-phone a").get_attribute("href"), url)
+        with p.expect_file_chooser() as chooser:
+            p.click(".plug-phone [data-action=upload]")
+        chooser.value.set_files(ROOT / "samples/axis.stl")
+        p.wait_for_selector("#slice-form")
+        self.act("pick-printer")
+        self.act("plugin-help", "bambu")
+        p.wait_for_selector(".plug-switch")
+        self.assertIn("Enable Bambu network plug-in", p.locator(".plug-steps").inner_text())
+        self.act("plugin-help", "bamboo")
+        p.wait_for_selector("a[href*='shared-plugins/']")
+        self.assertIn("Persano", p.locator(".plug-steps").inner_text())
+        self.assertTrue(p.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth"))
+        self.assertFalse(self.errors)
+
+    def test_plugin_connected_guide(self):
+        p = self.p
+        p.route("**/api/updates", lambda r: r.fulfill(json={"studio": True}))
+        p.route(
+            "**/api/studio/plugins",
+            lambda r: r.fulfill(
+                json={
+                    "available": True,
+                    "network_library": True,
+                    "plugins": [
+                        {
+                            "plugin_name": "<b>Tab</b>",
+                            "installed_from": "cloud",
+                            "installed_version": "1.2",
+                            "enabled": True,
+                        }
+                    ],
+                }
+            ),
+        )
+        p.route(
+            "**/static/novnc/core/rfb.js",
+            lambda r: r.fulfill(
+                content_type="application/javascript",
+                body="""
+            export default class RFB {
+              constructor() {window.connections=(window.connections||0)+1;window.keys=[]}
+              addEventListener(name,f){if(name==='connect')f()}
+              sendKey(...args){window.keys.push(args)}
+              disconnect(){}
+            }
+        """,
+            ),
+        )
+        p.fill("#search input", "https://makerworld.com/en/models/234567-sample?ref=private")
+        p.click("#search button")
+        self.act("connect-studio", "browse")
+        p.wait_for_selector("#desk-status:text-is('Orca desktop')")
+        self.assertEqual(p.evaluate("keys"), [])
+        self.act("guide-key", "search")
+        self.assertEqual(p.evaluate("String.fromCodePoint(...keys.map(k=>k[0]))"), "234567")
+        p.evaluate("window.keys=[]")
+        self.act("studio")
+        p.wait_for_selector(".plug-record")
+        self.assertIn("<b>Tab</b>", p.locator("#plugin-list").inner_text())
+        self.assertFalse(p.locator("#plugin-list b").count())
+        self.assertIn("Auto-load on", p.locator("#plugin-list").inner_text())
+        self.act("plugin-help", "cloud")
+        self.act("connect-studio", "cloud")
+        p.wait_for_selector("#desk-status:text-is('Orca desktop')")
+        self.act("guide-step", "1")
+        self.assertIn("Refresh", p.locator("#desk-coach").inner_text())
+        self.act("guide-step", "1")
+        self.assertIn("Activate", p.locator("#desk-coach").inner_text())
+        self.act("studio")
+        self.act("plugin-help", "bambu")
+        self.act("connect-studio", "bambu")
+        self.act("guide-key", "prefs")
+        self.assertEqual(
+            p.evaluate("keys"),
+            [[65507, "ControlLeft", True], [112, "KeyP"], [65507, "ControlLeft", False]],
+        )
+        for w, h in ((320, 640), (568, 320), (844, 390)):
+            p.set_viewport_size({"width": w, "height": h})
+            p.wait_for_function("""() => [...document.querySelectorAll('.studio-bar,#desk-coach,.studio-screen')].every(
+              bar => bar.scrollWidth <= bar.clientWidth && bar.getBoundingClientRect().right <= window.innerWidth)
+              && document.querySelector('#desktop-view').clientHeight >= 120""")
+        self.act("guide-end")
+        self.assertEqual(p.locator("#desk-coach").inner_text(), "")
+        self.act("studio")
+        self.act("plugin-help", "maker")
+        self.act("maker-review")
+        p.route("**/api/studio/makerworld", lambda r: r.fulfill(json={"name": "makerworld_tab.py"}))
+        self.act("confirm-maker")
+        self.act("connect-studio", "local")
+        self.act("guide-step", "1")
+        self.act("guide-key", "path")
+        p.wait_for_function("() => keys.length > 12")
+        self.assertEqual(
+            p.evaluate("String.fromCodePoint(...keys.slice(6).map(k=>k[0]))"),
+            "/exchange/makerworld_tab.py",
+        )
+        self.assertEqual(p.evaluate("connections"), 1)
         self.assertFalse(self.errors)
 
     def test_phone_plugin_review(self):

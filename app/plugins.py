@@ -1,13 +1,17 @@
 """Static inspection only. Plug-ins are opened by the operator inside the desktop."""
 
+import asyncio
 import hashlib
+import os
 import re
+import ssl
 import stat
 import zipfile
 import zlib
 from functools import lru_cache
 from pathlib import PurePosixPath
 
+import httpx
 from packaging.tags import compatible_tags, cpython_tags, parse_tag
 
 from . import mesh, orca
@@ -121,3 +125,46 @@ def inspect(path, name):
         tag=tag,
         python=".".join(map(str, version)) if version else None,
     )
+
+
+# Pinned upstream file, fetched only after explicit confirmation. Never import it.
+MAKER_COMMIT = "5fb0a303aa81ec105d24446d5023e9cc5be56df8"
+MAKER_NAME = "makerworld_tab.py"
+MAKER_SHA = "2094dd5d05872f47af6e7248e8d87675bc82775226eabda4fc5c2f2a4561535c"
+
+
+def maker_review():
+    return {
+        "name": MAKER_NAME,
+        "version": "0.4.0",
+        "sha256": MAKER_SHA,
+        "source": f"https://github.com/Royrdan/orca-makerworld-tab/blob/{MAKER_COMMIT}/{MAKER_NAME}",
+    }
+
+
+async def maker_download(path, expected):
+    if expected != MAKER_SHA:
+        raise ValueError("Review this version of MakerWorld Tab first.")
+    url = f"https://raw.githubusercontent.com/Royrdan/orca-makerworld-tab/{MAKER_COMMIT}/{MAKER_NAME}"
+    try:
+        async with (
+            asyncio.timeout(20),
+            httpx.AsyncClient(
+                proxy=os.getenv("FORGESLICE_CATALOG_PROXY") or None,
+                verify=ssl.create_default_context(),
+                trust_env=False,
+                follow_redirects=False,
+            ) as client,
+            client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response,
+        ):
+            response.raise_for_status()
+            data = bytearray()
+            async for block in response.aiter_raw(32768):
+                data.extend(block)
+                if len(data) > 256 * 1024:
+                    raise ValueError("Unexpected file size for MakerWorld Tab.")
+    except (TimeoutError, httpx.HTTPError):
+        raise ValueError("Could not download MakerWorld Tab from GitHub. Try again later.") from None
+    if hashlib.sha256(data).hexdigest() != MAKER_SHA:
+        raise ValueError("MakerWorld Tab did not match the reviewed file. Nothing was copied.")
+    path.write_bytes(data)

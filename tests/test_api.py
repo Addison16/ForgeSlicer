@@ -428,6 +428,125 @@ class Api(unittest.TestCase):
             self.assertNotEqual(imported["id"], m["id"])
             self.assertEqual(store.records("jobs"), [])
 
+    def test_plugin_desktop_inventory(self):
+        from app import desktop_plugins as desk
+        from app import studio
+
+        c = self.connected()
+        path = "/api/studio/plugins"
+        self.assertEqual(self.client().get(path).status_code, 401)
+        with patch.object(studio, "WIRE", self.data), patch.object(studio, "ready", return_value=True):
+            self.assertEqual(self.ok(c.get(path)), {"available": False})
+            config = self.data / ".config/OrcaSlicer"
+            root = config / "orca_plugins"
+            cloud = root / "_subscribed/private-user/private-id"
+            cloud.mkdir(parents=True)
+            network = config / "plugins"
+            network.mkdir()
+            (network / "libbambu_networking_01.01.00.so").touch()
+            row = {
+                "plugin_name": "World",
+                "installed_version": "1.2.3",
+                "enabled": True,
+                "installed_from": "cloud",
+            }
+            (cloud / ".install_state.json").write_text(
+                json.dumps({**row, "permissions": ["secret"], "cloud_uuid": "private-id"})
+            )
+            for name in ("local", "broken", "link", "pipe"):
+                (root / name).mkdir()
+            (root / "local/.install_state.json").write_text('{"plugin_name":"Local","enabled":false}')
+            (root / "broken/.install_state.json").write_text("{")
+            outside = self.data / "private"
+            outside.mkdir()
+            (outside / ".install_state.json").write_text('{"plugin_name":"secret"}')
+            (root / "other").symlink_to(outside)
+            (root / "link/.install_state.json").symlink_to(outside / ".install_state.json")
+            os.mkfifo(root / "pipe/.install_state.json")
+            desk.publish(self.data, self.data)
+            snapshot = self.data / desk.SNAPSHOT
+            self.assertNotIn("private", snapshot.read_text())
+            self.assertNotIn("secret", snapshot.read_text())
+            state = self.ok(c.get(path))
+            self.assertTrue(state["network_library"])
+            self.assertEqual(
+                state["plugins"],
+                [
+                    {
+                        "plugin_name": "Local",
+                        "installed_version": "",
+                        "enabled": False,
+                        "installed_from": "local",
+                    },
+                    row,
+                ],
+            )
+            snapshot.write_text(
+                json.dumps({"plugins": [None, {**row, "token": "secret"}], "token": "secret"})
+            )
+            self.assertEqual(
+                self.ok(c.get(path)), {"available": True, "plugins": [row], "network_library": False}
+            )
+            for value in ("[1]", "{}", "x" * 66000):
+                snapshot.write_text(value)
+                self.assertFalse(self.ok(c.get(path))["available"])
+            desk.publish(self.data, self.data)
+            os.utime(snapshot, (1, 1))
+            self.assertFalse(self.ok(c.get(path))["available"])
+            snapshot.unlink()
+            snapshot.symlink_to(outside / ".install_state.json")
+            self.assertFalse(self.ok(c.get(path))["available"])
+
+    def test_plugin_makerworld_download(self):
+        import httpx
+
+        from app import plugins, studio
+
+        path = "/api/studio/makerworld"
+        c = self.connected()
+        self.assertEqual(self.client().get(path).status_code, 401)
+        payload = b"# harmless fixture only"
+        digest = hashlib.sha256(payload).hexdigest()
+        requests = []
+        response = [b"wrong"]
+
+        def mock(request):
+            requests.append(request)
+            return httpx.Response(200, stream=httpx.ByteStream(response[0]))
+
+        client = httpx.AsyncClient
+
+        def transport(**kwargs):
+            self.assertFalse(kwargs["follow_redirects"])
+            return client(transport=httpx.MockTransport(mock))
+
+        with (
+            patch.object(studio, "ready", return_value=True),
+            patch.object(studio, "EXCHANGE", self.data / "exchange"),
+            patch.object(plugins, "MAKER_SHA", digest),
+            patch.object(plugins.httpx, "AsyncClient", transport),
+        ):
+            studio.EXCHANGE.mkdir()
+            review = self.ok(c.get(path))
+            self.assertEqual(review["sha256"], digest)
+            self.assertEqual(c.post(path, data={"sha256": "unreviewed"}).status_code, 400)
+            self.assertFalse(requests)
+            for data in (b"wrong", b"x" * 300000):
+                response[0] = data
+                self.assertEqual(c.post(path, data={"sha256": digest}).status_code, 400)
+                self.assertFalse(list(studio.EXCHANGE.iterdir()))
+            response[0] = payload
+            copied = self.ok(c.post(path, data={"sha256": digest, "url": "https://example.invalid"}))
+            self.assertEqual(copied["name"], "makerworld_tab.py")
+            self.assertEqual((studio.EXCHANGE / copied["name"]).read_bytes(), payload)
+            self.assertEqual(requests[-1].url.host, "raw.githubusercontent.com")
+            self.assertIn(plugins.MAKER_COMMIT, requests[-1].url.path)
+            self.assertEqual(c.post(path, data={"sha256": digest}).status_code, 400)
+            with patch.object(studio, "ready", return_value=False):
+                count = len(requests)
+                self.assertEqual(c.post(path, data={"sha256": digest}).status_code, 400)
+                self.assertEqual(count, len(requests))
+
     def test_plugin_platform_metadata_and_confirmation(self):
         c = self.connected()
         from app import studio

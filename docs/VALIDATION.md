@@ -1,4 +1,10 @@
-# ForgeSlice 0.6.4 verification
+# ForgeSlice 0.6.5 verification
+
+- Mobile tests cover the MakerWorld search link, a pasted model, phone file import, separate Bambu setup paths, missing desktops and plug-in review. A mock remote keyboard checks model ID transfer, Linux Preferences, file picker input, switching guides within one connection and mobile layout in both orientations.
+- API checks cover authentication, stale or malformed records, file links and pipes, unexpected metadata, fixed download origin, mismatched digests, download size, duplicate copies and the offline case. Tests use a harmless fixture for the download.
+- The Compose smoke test checks the studio inventory, a comment-only file in the shared directory, real Orca pixels over noVNC, and changing guides while connected. It does not sign in to an external account, run third-party plug-ins or control a physical printer.
+
+## ForgeSlice 0.6.4 verification
 
 - Mobile layout tests cover all five tabs, Settings and job review in Chromium and WebKit. They measure the navigation edge, page height and scroll position with simulated safe areas, viewport resizing and portrait and landscape dimensions. They also check that the slice and review controls stay above the navigation bar.
 - The Jobs test starts with an empty queue. It exercises the first arrival, search, clearing filters, progress updates, inserting and removing a job above the current view and deleting the last job. It verifies the position and keyboard focus of the last visible job.

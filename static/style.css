@@ -2354,3 +2354,40 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 .code-device .link { padding: 0 4px; font-size: 14px; min-height: 40px }
 .code-device .link[aria-expanded=true] { color: var(--green) }
 #display-message:not(:empty) { font-size: 14px; color: var(--green); overflow-wrap: anywhere; margin: 8px 0 0; font-weight: 650 }
+
+
+/* Keep desktop setup instructions readable next to the live Orca viewport. */
+.plug-group, .plug-steps, .plug-stock {margin: 17px 0}
+.plug-group {padding: 0 12px; background: #22242a; border-radius: 16px}
+.plug-group .listbtn:last-child {border: 0}
+.plug-phone {border-bottom: 1px solid var(--line); margin-bottom: 20px}
+.plug-phone .wide {margin-top: 10px}
+.plug-switch {display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--bg); border-radius: 14px}
+.plug-switch button {padding: 6px; font-size: 13px; background: transparent; color: var(--sub); border: 0; border-radius: 11px}
+.plug-switch .selected {background: var(--soft); color: var(--orange)}
+.plug-steps {list-style: none; padding: 0; counter-reset: step}
+.plug-steps li {position: relative; padding: 0 0 16px 42px; font-size: 15px; counter-increment: step}
+.plug-steps li:last-child {padding-bottom: 0}
+.plug-steps li::before {
+  content: counter(step); position: absolute; left: 0; top: 0; width: 30px; height: 30px;
+  background: #ff854518; border: 1px solid #ff854534; color: var(--orange);
+  font-weight: 800; border-radius: 50%; display: grid; place-items: center;
+}
+.plug-steps small, .plug-stock small {font-size: 13px; line-height: 1.55; margin-top: 4px}
+.plug-record {font-size: 14px; padding-block: 9px; border-top: 1px solid var(--line); overflow-wrap: anywhere}
+.plug-stock {padding: 8px 14px 14px; background: var(--bg); border-radius: 16px}
+.plug-stock h3 {font-size: 16px}
+#desk-coach:not(:empty) {background: var(--surface); border-top: 1px solid var(--line); padding: 5px 10px 10px; max-height: 29dvh; overflow-y: auto}
+.coach-controls {display: flex; align-items: center; gap: 6px; color: var(--orange); font-size: 13px; font-weight: 800}
+.coach-controls button {flex: none; min-height: 42px; min-width: 42px; padding: 5px}
+.coach-controls button.hidden {display: none}
+.coach-text {font-size: 14px; line-height: 1.5; overflow-wrap: anywhere}
+.coach-text button {margin: 4px 0 0 5px; color: var(--orange)}
+@media (orientation: landscape) and (max-height: 550px) {
+  .studio-screen:has(#desk-coach:not(:empty)) {grid-template-columns: minmax(0, 1fr) min(32vw, 270px); grid-template-rows: auto minmax(0, 1fr) auto}
+  .studio-screen:has(#desk-coach:not(:empty)) > :last-child {display: contents}
+  .studio-screen:has(#desk-coach:not(:empty)) > .studio-bar {grid-column: 1 / -1}
+  #desk-coach:not(:empty) {grid-area: 2 / 2 / 4 / 3; max-height: none; min-height: 0}
+  .studio-screen:has(#desk-coach:not(:empty)) > :last-child .studio-bar {grid-column: 1}
+  .coach-controls {flex-wrap: wrap}
+}

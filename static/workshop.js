@@ -1,3 +1,5 @@
+import { pluginGuide } from './plugin-guide.js'
+
 // Mobile extension manager, opt-in host updates and a single authenticated desktop.
 export function workshop(ui) {
   const {
@@ -43,6 +45,7 @@ export function workshop(ui) {
       'listbtn',
       id,
     )
+  const plugins = pluginGuide(ui, menu, hub)
   function summary() {
     const { updates: u, addons } = current()
     return (
@@ -58,7 +61,7 @@ export function workshop(ui) {
         'studio',
         'monitor',
         'Orca desktop',
-        u.studio ? 'Open desktop · Plug-ins & OrcaCloud' : 'Check desktop status · Plug-ins',
+        u.studio ? 'Plug-ins · MakerWorld · Bambu Lab' : 'Check desktop status · Plug-ins',
       ) +
       '</section>'
     )
@@ -249,32 +252,30 @@ export function workshop(ui) {
     }
     el.click()
   }
-  function studioHelp(ready) {
+  async function installed() {
+    const list = $('#plugin-list')
+    if (!list) return
+    try {
+      const info = await api('studio/plugins')
+      if (list.isConnected) list.innerHTML = plugins.inventory(info)
+    } catch (error) {
+      if (error.status === 401) return report(error)
+      if (list.isConnected) list.innerHTML = plugins.inventory({ available: false })
+    }
+  }
+  async function showPlugins(key = '', term = $('#search input')?.value.trim() || '') {
+    const active = captureView()
+    const info = await api('updates')
+    if (active()) studioHelp(info.studio, key, term)
+  }
+  function studioHelp(ready, key, term) {
     sheet(
-      'Orca desktop',
-      (ready
-        ? btn('connect-studio', 'Open desktop', 'monitor', 'wide primary')
-        : note('Orca starts with ForgeSlice. Checking for the desktop automatically…', 'monitor') +
-          '<p>If it stays offline, run this in the project folder on your Docker host.</p><pre class="setup-line">docker compose up -d --no-deps --no-build --pull never studio</pre>' +
-          btn('studio', 'Check again', 'refresh-cw', 'wide')) +
-        '<p>Browse on your phone, then use the same OrcaCloud account in the desktop Plugins window. Choose Linux x86-64 or universal builds.</p>' +
-        '<a class="button wide" href="' +
-        hub +
-        '" target="_blank" rel="noopener noreferrer">' +
-        i('globe') +
-        'OrcaCloud Plugin Hub ' +
-        i('arrow-up-right', 16) +
-        '</a>' +
-        btn('stage-plugin', 'Check a local plug-in', 'file-up', 'wide') +
-        (ready ? btn('exchange', 'Manage exchange files', 'folder-open', 'wide') : '') +
-        note(
-          'Use trusted plug-ins only. They run in the desktop container with network access. Their changes do not run in the mobile slice queue.',
-          'lock-keyhole',
-        ) +
-        '<p>Rotate your phone for more space. Tap Zoom to pan. The desktop and account stay open after you disconnect.</p>' +
-        link(guide, 'Setup & compatibility'),
+      plugins.title(key),
+      plugins.content(key, ready, term) +
+        '<p>' + link(guide + '#desktop-plug-ins', 'Setup & compatibility') + '</p>',
     )
-    if (ready) return
+    if (key === 'maker') $('#sheet .sheethead').makerTerm = term
+    if (ready) return installed()
     const active = captureView()
     const check = async () => {
       if (!active()) return
@@ -285,7 +286,7 @@ export function workshop(ui) {
           if (state.studio) {
             current().updates = state
             if ($('#systems')) $('#systems').innerHTML = summary()
-            studioHelp(true)
+            studioHelp(true, key, term)
             return
           }
         } catch (e) {
@@ -345,13 +346,47 @@ export function workshop(ui) {
     data.set('sha256', result.sha256)
     $('#sheet .sheethead').upload = data
   }
+  async function makerReview() {
+    const active = captureView()
+    const [result, status] = await Promise.all([api('studio/makerworld'), api('updates')])
+    if (!active()) return
+    sheet('Review MakerWorld Tab',
+      `<div class="version-card plug-file"><small>COMMUNITY PLUG-IN · ${esc(result.version)}</small>
+        <h3>MakerWorld Tab</h3><p>Royrdan · Linux · Python</p>
+        ${link(result.source, 'Read the exact source')}</div>
+        <p>Browse and search in a new Orca tab. Downloads can require a separate Bambu sign-in. Use File → Open for downloaded models in Docker.</p>
+        ${note('Unofficial plug-in. It can access desktop files and cloud credentials, use the network and request process access. Only install it if you trust the author.', 'lock-keyhole')}
+        <details class="fingerprint"><summary>SHA-256 fingerprint</summary><code>${esc(result.sha256)}</code></details>
+        <p>ForgeSlice checks the download against this fingerprint and copies it to /exchange. You decide whether to install it in Orca.</p>` +
+        (status.studio ? btn('confirm-maker', 'Download & copy', 'download', 'wide primary', result.sha256) :
+          note('Start the desktop before copying this plug-in.')) +
+        btn('plugin-help', 'Back to MakerWorld', 'arrow-left', 'wide', 'maker'),
+    )
+  }
+  async function copyPlugin(digest) {
+    const active = captureView()
+    const data = digest ? new FormData() : $('#sheet .sheethead').upload
+    if (digest) data.set('sha256', digest)
+    const result = await api(digest ? 'studio/makerworld' : 'studio/plugin', data)
+    if (!active()) return
+    sheet(
+      'Plug-in copied',
+      note('Open Plugins → Install local plugin. With the file picker open, tap Next and Type path in the guide.') +
+        '<pre class="setup-line">/exchange/' + esc(result.name) + '</pre>' +
+        btn('connect-studio', 'Guide me in Orca', 'monitor', 'wide primary', 'local'),
+    )
+    $('#sheet .sheethead').pluginFile = result.name
+  }
+  function shortcut(letter) {
+    screen.sendKey(0xffe3, 'ControlLeft', true)
+    screen.sendKey(letter.charCodeAt(0), 'Key' + letter.toUpperCase())
+    screen.sendKey(0xffe3, 'ControlLeft', false)
+  }
   function locationField(path) {
     close()
     if (!screen) return
     const target = screen
-    screen.sendKey(0xffe3, 'ControlLeft', true)
-    screen.sendKey(108, 'KeyL')
-    screen.sendKey(0xffe3, 'ControlLeft', false)
+    shortcut('l')
     setTimeout(() => {
       if (screen === target) type(path)
     }, 180)
@@ -372,15 +407,17 @@ export function workshop(ui) {
       btn('zoom', 'Zoom', 'expand', 'compact') +
       ib('exchange', 'folder-open', 'Exchange models') +
       ib('studio', 'circle-help', 'Plug-in help') +
-      '</div><div id="desktop-view"></div><div class="studio-bar">' +
+      '</div><div id="desktop-view"></div><div><div id="desk-coach" aria-live="polite"></div><div class="studio-bar">' +
       '<input type="password" placeholder="Type here" aria-label="Type into Orca" autocomplete="off" id="desk-type" autocapitalize="none" spellcheck="false">' +
       btn('desk-key', 'Esc', '', 'compact', '65307') +
       btn('desk-key', 'Tab', '', 'compact', '65289') +
       ib('desk-key', 'arrow-left', 'Backspace', '65288') +
       btn('desk-key', 'Enter', '', 'compact', '65293') +
-      '</div></div>'
+      '</div></div></div>'
+    plugins.coach()
     const disconnected = () => {
       if (gen !== cycle || !$('#desk-status')) return
+      screen = null
       $('#desk-status').textContent = 'Offline'
       $('#desktop-view').innerHTML =
         '<div class="desk-error"><p>Desktop disconnected. Close other sessions and check the server.</p>' +
@@ -403,13 +440,13 @@ export function workshop(ui) {
       rfb.addEventListener('disconnect', disconnected)
       const field = $('#desk-type')
       field.addEventListener('input', (e) => {
-        if (e.isComposing) return
+        if (!screen || e.isComposing) return
         if (e.inputType === 'deleteContentBackward') screen.sendKey(65288)
         else type(field.value)
         field.value = ''
       })
       field.addEventListener('keydown', (e) => {
-        if (['Enter', 'Backspace'].includes(e.key)) {
+        if (screen && ['Enter', 'Backspace'].includes(e.key)) {
           e.preventDefault()
           screen.sendKey(e.key === 'Enter' ? 65293 : 65288)
         }
@@ -422,8 +459,10 @@ export function workshop(ui) {
     forget() {
       projectPath = ''
       pending = null
+      plugins.start('')
     },
     summary,
+    showPlugins,
     unmount,
     desktop,
     actions: {
@@ -483,34 +522,34 @@ export function workshop(ui) {
           toast('Applied to this plate')
         })
       },
-      studio: async () => {
-        const active = captureView()
-        const info = await api('updates')
-        if (active()) studioHelp(info.studio)
+      studio: () => showPlugins(),
+      'plugin-help': key => showPlugins(key),
+      'plugin-refresh': installed,
+      'maker-review': makerReview,
+      'confirm-maker': digest => copyPlugin(digest),
+      'guide-step': delta => plugins.coach(Number(delta)),
+      'guide-end': () => plugins.start(''),
+      'guide-key': action => {
+        if (!screen || $('#desk-status')?.textContent !== 'Orca desktop') return toast('Connect to Orca first.')
+        if (action === 'prefs') shortcut('p')
+        if (action === 'search') type(plugins.search())
+        if (action === 'path' && plugins.path()) locationField(plugins.path())
       },
-      'connect-studio': () => {
+      'connect-studio': key => {
+        const head = $('#sheet[open] .sheethead')
+        if (head && (key || !screen)) plugins.start(key, head.pluginFile, head.makerTerm)
         close()
-        navTo('desktop')
+        if (!screen) navTo('desktop')
       },
-      'leave-studio': () => navTo('settings'),
+      'leave-studio': () => {
+        plugins.start('')
+        navTo('settings')
+      },
       'stage-plugin': () => chooseFile('.py,.whl', inspectPlugin),
-      'confirm-plugin': async () => {
-        const active = captureView()
-        const result = await api('studio/plugin', $('#sheet .sheethead').upload)
-        if (!active()) return
-        sheet(
-          'Plug-in copied',
-          note(
-            'In the desktop Plugins window, choose Install local plugin and select the file below. Review its permissions before enabling.',
-          ) +
-            '<pre class="setup-line">/exchange/' +
-            esc(result.name) +
-            '</pre>' +
-            btn('connect-studio', 'Open desktop', 'monitor', 'wide primary'),
-        )
-      },
+      'confirm-plugin': () => copyPlugin(),
       'visit-project': (name) => {
         if (!/^ForgeSlice-[0-9a-f]{10}\.3mf$/.test(name)) return
+        plugins.start('')
         projectPath = '/exchange/' + name
         close()
         navTo('desktop')
