@@ -946,6 +946,98 @@ input[hidden] {
   font-size: 15px;
   margin-top: 3px;
 }
+.actionbar .infill-jump {
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0;
+  gap: 0;
+  background: transparent;
+  border: none;
+}
+.infill-jump small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--orange);
+  font-size: 13px;
+  letter-spacing: normal;
+}
+#infill-controls .row label,
+#support-label {
+  font-size: 16px;
+  font-weight: 750;
+  color: var(--text);
+}
+.percent {
+  position: relative;
+  width: 88px;
+}
+#infill-percent {
+  margin: 0;
+  padding-right: 32px;
+  text-align: right;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+#infill-percent::-webkit-inner-spin-button,
+#infill-percent::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+}
+.percent span {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--sub);
+}
+#infill-range {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.slice-choices {
+  display: flex;
+  gap: 5px;
+}
+.slice-choices button {
+  flex: 1;
+  font-size: 13px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 12px;
+}
+.slice-choices [aria-pressed=true] {
+  color: #ffac7e;
+  background: #ff792524;
+  border-color: #ff854581;
+}
+.slice-choices + label {
+  margin-top: 14px;
+}
+#infill-note:not(:empty) {
+  display: block;
+  margin-top: 8px;
+}
+#infill-note:empty {
+  display: none;
+}
+#support-label {
+  margin: 16px 0 10px;
+  padding-top: 14px;
+  border-top: 1px solid #ffffff12;
+}
+#support-options {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 10px 0 0;
+}
+#support-options label + label {
+  margin-top: 4px;
+}
 .actionbar .wide {
   margin: 0;
 }
@@ -2043,6 +2135,30 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 #catalog-form .row button {min-height: 52px;}
 
 /* Local models and the connected Manyfold library */
+@media (max-width: 839.98px) {
+  /* Keep navigation in its own viewport row, even when the results are too short to scroll. */
+  body.library {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    height: 100%;
+    height: max(100%, 100dvh);
+    overflow: hidden;
+  }
+  body.library main {
+    min-height: 0;
+    margin-block: 0;
+    padding-bottom: 36px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  body.library:has(dialog[open]) main {
+    overflow-y: hidden;
+  }
+  body.library nav:not(:empty) {
+    position: static;
+  }
+}
 .library-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2117,7 +2233,7 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 }
 .mf-row .mf-saved { color: var(--green) }
 .mf-cover.thumbnail { width: 62px; height: 62px; flex: none; border-radius: 12px }
-.mf-cover img:not([src]) { opacity: 0 }
+.mf-cover img:not(.loaded) { opacity: 0 }
 .mf-cover.shade-0 { color:#ffb078; background:linear-gradient(140deg,#50362a,#302723) }
 .mf-cover.shade-1 { color:#7bddc1; background:linear-gradient(140deg,#23453f,#1e302d) }
 .mf-cover.shade-2 { color:#b7a2ff; background:linear-gradient(140deg,#393254,#292535) }

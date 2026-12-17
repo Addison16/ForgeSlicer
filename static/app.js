@@ -328,6 +328,7 @@ function render() {
   ;[route, routeId] = location.hash.slice(1).split('/')
   if (![...tabs.map((t) => t[0]), 'review', 'settings', 'desktop'].includes(route)) route = 'discover'
   chrome()
+  page.scrollTop = 0
   window.scrollTo({ top: 0, behavior: 'instant' })
   ;({ discover, library, prepare, jobs, review, live, settings, desktop: studio.desktop })[route]()
 }
@@ -724,6 +725,7 @@ function optionControl(key) {
     attr = `data-option="${key}"`
   const labelChoice = (x) =>
     String(x)
+      .replace('adaptivecubic', 'adaptive cubic')
       .replace(/-/g, ' ')
       .replace(/^./, (c) => c.toUpperCase())
   if (meta.choices)
@@ -746,6 +748,47 @@ function profileUI() {
     <p>Import supported values from OrcaSlicer presets. Edit start and end G-code under the connected printer.</p>
     <div class="row equal">${btn('save-preset', 'Save setup', 'save')}${btn('profile', 'Import', 'upload')}</div>`
 }
+function fillControls() {
+  const { infill } = dOptions()
+  const { min, max, step } = db.options.infill
+  const limits = `min="${min}" max="${max}" step="${step}" value="${esc(infill)}"`
+  return `<section id="infill-controls" class="panel pad">
+    <div class="row">
+      <label for="infill-percent" class="grow">Infill density</label>
+      <div class="percent"><input id="infill-percent" data-option="infill" type="number" inputmode="numeric" ${limits} required><span>%</span></div>
+    </div>
+    <input id="infill-range" type="range" aria-label="Infill percentage" ${limits}>
+    <div class="slice-choices" role="group" aria-label="Infill presets">
+      ${[0, 15, 20, 40, 100].map(n => btn('infill-value', n + '%', '', '', n)).join('')}
+    </div>
+    ${optionControl('pattern')}
+    <small id="infill-note"></small>
+    <h3 id="support-label">Supports</h3>
+    <div class="slice-choices" role="group" aria-labelledby="support-label">
+      ${btn('support-mode', 'Off', '', '', 'off') + btn('support-mode', 'On', '', '', 'on')}
+    </div>
+    <fieldset id="support-options" data-type="normal">
+      <div class="slice-choices" role="group" aria-label="Support type">
+        ${btn('support-type', 'Normal', '', '', 'normal') + btn('support-type', 'Tree', '', '', 'tree')}
+      </div>
+      <label class="tick"><input id="support-bed" type="checkbox">Build plate only</label>
+      ${optionControl('angle')}
+    </fieldset>
+  </section>`
+}
+function setInfill(value) {
+  const percent = $('#infill-percent')
+  if (percent.valueAsNumber !== value) percent.value = value
+  draft.options.infill = value
+  saveDraft()
+  summary()
+}
+function setSupports(mode) {
+  const type = mode === 'on' ? $('#support-options').dataset.type : mode
+  draft.options.supports = type !== 'off' && $('#support-bed').checked ? type + '-bed' : type
+  saveDraft()
+  summary()
+}
 function sliceSettings() {
   const m = find('models', draft.model)
   const ma = machine(draft.machine)
@@ -756,8 +799,9 @@ function sliceSettings() {
     ${printCode.button(find('printers', draft.printer))}
     ${m.meta.plates.length > 1 ? `<label>Project plate<select id="plate">${m.meta.plates.map((p) => opt(p.id, p.name, draft.plate)).join('')}</select></label>` : ''}
     ${db.spoolman ? btn('choose-spool', draft.spool ? 'Spool #' + draft.spool : 'Choose from Spoolman', 'cable', 'wide gap') : ''}
-    ${optionsGrid('filament nozzle layer copies supports infill')}
+    ${optionsGrid('filament nozzle layer copies')}
   </div>
+  ${fillControls()}
   ${group(
     'Move & scale',
     `<div class="fields"><label>Scale · %<input id="scale" type="number" inputmode="decimal" required min=".1" max="10000" step=".01" value="${fmt(draft.scale * 100)}"></label>${optionControl('orientation')}</div>
@@ -768,8 +812,8 @@ function sliceSettings() {
   ${plateTools.picker(m)}
   ${db.addons.some(a=>!a.disabled) ? group('Mobile add-ons',db.addons.filter(a=>!a.disabled).map(a=>btn('apply-addon',esc(a.name),'zap','wide',a.id)).join(''),'package-open') : ''}
   ${group('Profiles & saved setups', profileUI(), 'bookmark')}
-  ${group('Strength & finish', optionsGrid('pattern walls top bottom seam wall_generator ironing compensation'), 'layers')}
-  ${group('Support & adhesion', optionsGrid('bed_type angle brim brim_width skirt raft'), 'box')}
+  ${group('Strength & finish', optionsGrid('walls top bottom seam wall_generator ironing compensation'), 'layers')}
+  ${group('Bed & adhesion', optionsGrid('bed_type brim brim_width skirt raft'), 'box')}
   ${group('Filament & speed', `<p>Use 0 for profile defaults. Verify temperatures and flow for your specific spool.</p>${optionsGrid('temp bed_temp flow max_flow speed price')}`, 'thermometer')}
   ${btn('export-project','Export editable 3MF','file-box','wide gap')}
   ${!db.slicer ? note('OrcaSlicer is missing on this server. Check ORCA_BIN.', 'triangle-alert', 'warn') : ''}`
@@ -821,7 +865,7 @@ function prepare() {
     </div><div class="below"><span id="fitmsg"></span><span id="dims"></span></div>
     <details class="annotation"><summary>${i('info', 15)} Model notes & gestures</summary><p>Drag to orbit. Pinch to zoom. Use Move & scale to change the actual print.</p>${m.description ? `<p>${esc(m.description)}</p>` : ''}</details>
     </div><div id="config">${sliceSettings()}</div>
-    <div class="actionbar"><div><small>ORCASLICER</small><strong id="summary"></strong></div><button class="primary" type="submit" id="slice">${i('layers')}Slice plate</button></div>
+    <div class="actionbar"><button type="button" class="infill-jump" data-action="jump-infill" aria-controls="infill-controls"><small><span id="infill-summary"></span> ${i('pencil', 13)}</small><strong id="summary"></strong></button><button class="primary" type="submit" id="slice">${i('layers')}Slice plate</button></div>
     </form>`
   viewer = mountModel($('#model'), '/api/models/' + m.id + '/preview?' + params({ plate: draft.plate }), {
     ...ma,
@@ -835,8 +879,28 @@ function prepare() {
   summary()
 }
 function summary() {
-  const opt = dOptions()
-  if ($('#summary')) $('#summary').textContent = opt.filament + ' · ' + opt.layer + ' mm'
+  if (!$('#summary')) return
+  const { filament, layer, infill, pattern, supports } = dOptions()
+  $('#summary').textContent = filament + ' · ' + layer + ' mm'
+  $('#infill-summary').textContent = infill + '% infill'
+  $('#infill-range').value = infill
+  $('#infill-range').setAttribute('aria-valuetext', infill + '%')
+  for (const b of $$('[data-action="infill-value"]')) b.setAttribute('aria-pressed', +b.dataset.v === infill)
+  const picker = $('[data-option="pattern"]')
+  picker.disabled = infill === 0 || infill === 100
+  picker.value = infill === 100 ? 'rectilinear' : pattern
+  $('#infill-note').textContent = infill === 0 ? 'No sparse infill. Wall and shell settings still apply.'
+    : infill === 100 ? 'Solid infill uses Rectilinear.' : ''
+
+  const mode = supports === 'off' ? 'off' : 'on'
+  for (const b of $$('[data-action="support-mode"]')) b.setAttribute('aria-pressed', b.dataset.v === mode)
+  const options = $('#support-options')
+  options.hidden = options.disabled = mode === 'off'
+  if (mode === 'on') {
+    options.dataset.type = supports.split('-')[0]
+    for (const b of $$('[data-action="support-type"]')) b.setAttribute('aria-pressed', b.dataset.v === options.dataset.type)
+    $('#support-bed').checked = supports.endsWith('-bed')
+  }
 }
 function updateDimensions() {
   if (!viewer || !$('#dims')) return
@@ -974,8 +1038,8 @@ function review() {
     ['Material', a.filament + ' · ' + fmt(stats.filament_mm / 1000) + ' m'],
     ['Nozzle', a.nozzle + ' mm'],
     ['Layer height', a.layer + ' mm'],
-    ['Infill', a.infill + '% · ' + (a.infill === 100 ? 'rectilinear' : a.pattern)],
-    ['Support', a.supports],
+    ['Infill', a.infill === 0 ? '0% · None' : a.infill + '% · ' + (a.infill === 100 ? 'rectilinear' : a.pattern)],
+    ['Supports', a.supports === 'off' ? 'Off' : a.supports.replace('-bed', ' · Build plate only')],
     ['Copies', a.copies],
     ...(e
       ? [
@@ -1397,6 +1461,13 @@ const connections = catalogConnections({
   },
 })
 const actions = {
+  'jump-infill': () => {
+    $('#infill-controls').scrollIntoView({ block: 'center' })
+    $('#infill-range').focus({ preventScroll: true })
+  },
+  'infill-value': (v) => setInfill(+v),
+  'support-mode': setSupports,
+  'support-type': setSupports,
   ...connections.actions,
   ...manyfold.actions,
   ...printCode.actions,
@@ -1485,11 +1556,12 @@ const actions = {
   favorite: async (v) => {
     const m = await lookup(v)
     Object.assign(m, await api('models/' + m.id, { favorite: !m.favorite }, 'PATCH'))
-    const y = scrollY
+    const scroller = route === 'library' && page.scrollHeight > page.clientHeight ? page : document.scrollingElement
+    const y = scroller.scrollTop
     if (modal.open) close()
     if (route === 'library') showLibrary()
     else if (route === 'discover') discover()
-    window.scrollTo(0, y)
+    scroller.scrollTop = y
     toast(m.favorite ? 'Saved to favorites' : 'Removed from favorites')
   },
   'edit-model': (v) => editModel(find('models', v)),
@@ -1752,6 +1824,7 @@ async function uploadFile(el) {
 }
 document.addEventListener('input', (e) => {
   const el = e.target
+  if ((el.id === 'infill-percent' || el.id === 'infill-range') && el.validity.valid) setInfill(el.valueAsNumber)
   if (el.id === 'slider') loadLayer(Number(el.value) - 1)
   if(el.id === 'job-search') plateTools.query(el.value)
   if (el.id === 'localQ') {
@@ -1767,6 +1840,7 @@ document.addEventListener('change', (e) => {
     return
   }
   if (!draft || route !== 'prepare' || !el.closest('#slice-form')) return
+  if (el.id === 'support-bed') return setSupports('on')
   const { axis, option, profile } = el.dataset
   if (el.id === 'machine') {
     const p = find('printers', el.value)

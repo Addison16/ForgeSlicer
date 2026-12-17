@@ -32,6 +32,14 @@ The [geometry importer](geometry.md) supplies a sanitized STL for each selected 
 
 Before publishing a result, ForgeSlice checks that the actual SimpleAF commands, first-layer temperatures, header, layer statistics and number of requested copies agree. Orca sometimes drops an unprintably small final layer after expanding its layer-count variable. In that case the worker updates the display counter to match the final layer statistics before indexing and hashing the file. It leaves motion commands alone. The worker also checks extrusion coordinates against the configured build volume.
 
+## Infill and supports
+
+In **Prepare**, tap the infill percentage beside **Slice plate**. You can also scroll below the material and layer controls.
+
+- Set **Infill density** from 0% to 100% with the slider, a preset or the number field. New plates start at 15%. Choose the pattern directly below. At 0% there is no sparse infill. Wall and shell settings still apply. At 100% Orca uses rectilinear fill. A custom pattern returns when you move back into the 1–99% range.
+- Set **Supports** to **Off** to disable automatic supports. Choose **On** for **Normal** or **Tree** supports, then adjust **Build plate only** and the support angle. Raft layers are a separate setting under **Bed & adhesion**.
+- A saved setup or an imported project can change these choices. Check them before slicing and inspect the layer preview before printing.
+
 ## Edit start and end G-code
 
 1. Open **Settings → Printers** and tap **Start & end G-code** under the intended printer. You can also select a connected printer in **Prepare** and open the same editor below the selector. Offline machine profiles use the built-in defaults.

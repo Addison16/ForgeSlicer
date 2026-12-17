@@ -39,12 +39,13 @@ An optional `FORGESLICE_CATALOG_PROXY` supplied to the container accepts a trust
 
 ## Browsing Manyfold
 
-**Library → Manyfold** starts reading model names from your connected server. Tap **Manyfold** in Discover with an empty search box for the same view. With a search term, Discover asks Manyfold for matches directly.
+Open **Library → Manyfold** or tap **Manyfold** in Discover with an empty search box. With a search term, Discover still asks Manyfold for matches directly.
 
-- Browse the first page while the remaining names load. Use **Pause** and **Resume** on a slow connection. The counter shows how many models ForgeSlice has found. Search and sort apply to the names loaded so far. Tap **Show more** to see the next 40 matches.
-- Cover photos load near the screen. ForgeSlice requests small JPEG, PNG or WebP files from the same Manyfold server and shows a cube if a photo is unavailable.
-- Tap a model and choose an STL or 3MF to save it under **Saved** and open **Prepare**. **Saved here** means you have already imported a file from that model. If you choose the same file again, ForgeSlice opens the saved copy.
-- Leaving this view stops the scan. Reopen it or tap **Rescan** after adding models to Manyfold. This refreshes the catalog that Manyfold already knows about. If a file is missing there, have Manyfold index it first. Scans never trigger filesystem indexing, bulk imports or printing.
+- **First visit.** ForgeSlice reads model names in the background. You can search the results so far, sort by name, or close the tab. Tap **Show more** for the next 40 matches. **Pause** and **Resume** control the shared scan for all signed-in devices.
+- **Later visits.** A completed list opens from the ForgeSlice server. Check the **Updated** time or tap **Rescan** after adding or removing models. The server checks for changes every six hours, even with the app closed. Search keeps working on the last complete list throughout a refresh. Failed scans retry after about 15 minutes. If a page fails, tap **Resume** to retry it sooner.
+- **What is saved.** The workshop database stores model IDs, names, creators, a timestamp and a private connection fingerprint. Saving or resetting the connection clears the index. Changing Docker credentials or the address also invalidates the previous list. Protect the data volume and backups. Disconnect in Settings to clear stored names if the account loses access.
+- **Photos and files.** Cover photos load near the screen. Tap a model to get its current file list, then choose an STL or 3MF to save it under **Saved** and open **Prepare**. **Saved here** means a file from that model has already been imported. Choosing the same file again opens the saved copy.
+- **Rescan** reads the catalog that Manyfold already knows about. If a file is missing there, have Manyfold index it first. Scans never trigger filesystem indexing, bulk imports or printing.
 
 ## What the server accepts
 

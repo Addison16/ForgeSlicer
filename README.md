@@ -4,20 +4,26 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.2
+## New in ForgeSlice 0.6.3
 
-**One password for all your browsers.** After updating, open **Settings → Set password** on a device that’s already signed in. Choose a passphrase of at least 12 characters. That browser stays signed in, the old key stops working and other browsers can use the new password. [First-time setup and password reset](docs/docker.md#workshop-password)
+**Open Manyfold without waiting for another scan.** ForgeSlice saves the first complete list on your server and refreshes it every six hours. Tap **Library → Manyfold → Rescan** to look for changes sooner. Saved and Manyfold now scroll between the header and the bottom bar on phones.
+
+**Set infill and supports together.** Tap the percentage beside **Slice plate** to adjust [density, pattern and supports](docs/orca.md#infill-and-supports). Choose **Off** or **On** before selecting Normal or Tree supports.
+
+## Signing in
+
+**One password for all your browsers.** If you still use a sign-in key, open **Settings → Set password** on a device that’s already signed in. Choose a passphrase of at least 12 characters. That browser stays signed in, the old key stops working and other browsers can use the new password. [First-time setup and password reset](docs/docker.md#workshop-password)
 
 ## Mobile controls
 
 | On your phone | What you can do |
 | --- | --- |
-| **Library → Manyfold** | [Connect your catalog](docs/sources.md#connecting-your-own-library), browse covers, search and sort while it scans, then choose the STL or 3MF to import. |
+| **Library → Manyfold** | [Connect your catalog](docs/sources.md#connecting-your-own-library), browse the [saved list](docs/sources.md#browsing-manyfold), search and sort, then choose the STL or 3MF to import. |
 | **Prepare → Start & end G-code** | [Edit the commands](docs/orca.md#edit-start-and-end-g-code) for the selected printer. Inspect the final values and re-slice when the code changes. |
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.2` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.3` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 

@@ -11,7 +11,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
@@ -207,30 +207,51 @@ class Mobile(unittest.TestCase):
         covers = []
         fresh = False
 
-        def model(j):
-            name = "A unique spool" if j == 42 else f"Clip {j}"
-            return dict(
-                provider="manyfold",
-                id=str(j),
-                title=name,
-                creator="",
-                url=f"http://catalog.invalid/models/{j}",
-            )
+        failed = False
+        resume = Event()
 
-        def catalog(route):
-            params = parse_qs(urlsplit(route.request.url).query)
-            page = int(params["page"][0])
-            calls.append(page)
-            if fresh:
-                return route.fulfill(json=dict(items=[model(100)], total=1, scope="fixture", more=False))
-            if page > 1:
-                self.assertEqual(params["scope"], ["fixture"])
-            if page == 2 and calls.count(2) == 1:
-                return route.fulfill(status=503, json={"detail": "Catalog unavailable"})
-            # Adjacent pages overlap by one entry.
-            start = (page - 1) * 3
-            items = [model(j) for j in range(max(1, start), start + 4)]
-            return route.fulfill(json=dict(items=items, total=42, more=page < 14, scope="fixture"))
+        class Catalog(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                url = urlsplit(self.path)
+                if url.path != "/models":
+                    return self.send_error(404)
+                page = int(parse_qs(url.query)["page"][0])
+                calls.append(page)
+                if failed or (page == 2 and calls.count(2) == 1):
+                    return self.send_error(503)
+                if page == 5:
+                    resume.wait(10)
+                # Adjacent pages overlap by one entry.
+                start = (page - 1) * 3
+                keys = [100] if fresh else range(max(1, start), start + 4)
+                data = {
+                    "member": [
+                        {"@id": f"/models/{j}", "name": "A unique spool" if j == 42 else f"Clip {j}"}
+                        for j in keys
+                    ],
+                    "totalItems": 1 if fresh else 42,
+                    "view": {"next": not fresh and page < 14},
+                }
+                body = json.dumps(data).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.manyfold.v0+json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except BrokenPipeError:
+                    pass  # Pausing can cancel the request.
+
+        catalog = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Catalog))
+        thread = Thread(target=catalog.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(catalog.shutdown)
+        self.addCleanup(resume.set)
+        address = f"http://127.0.0.1:{catalog.server_port}"
 
         def cover(route):
             covers.append(urlsplit(route.request.url).path.split("/")[-1])
@@ -240,15 +261,14 @@ class Mobile(unittest.TestCase):
                 )
             return route.fulfill(status=204)
 
-        p.route("**/api/manyfold/models?**", catalog)
         p.route("**/api/manyfold/cover/**", cover)
         p.click('nav a[href="#library"]')
         self.act("mf-browse")
         p.wait_for_selector(".empty")
         self.act("connect-catalog", "manyfold")
-        p.fill("#catalog-form [name=url]", "http://catalog.invalid")
+        p.fill("#catalog-form [name=url]", address)
         p.click("#catalog-form [value=save]")
-        p.wait_for_selector('#mf-message:has-text("Catalog unavailable")')
+        p.wait_for_selector('#mf-message:has-text("HTTP 503")')
         self.assertEqual(p.locator(".mf-row").count(), 3)
         self.assertGreater(self.first_cover_width(), 0)
         self.act("mf-scan")
@@ -256,6 +276,7 @@ class Mobile(unittest.TestCase):
         self.act("mf-pause")
         p.wait_for_selector('#mf-status:has-text("Paused")')
         self.assertIn("Resume", p.inner_text("#mf-scan-action"))
+        resume.set()
         self.act("mf-scan")
         p.wait_for_selector('#mf-status:has-text("42 models")')
         self.assertEqual(calls.count(1), 1)
@@ -275,6 +296,22 @@ class Mobile(unittest.TestCase):
             p.set_viewport_size({"width": width, "height": 720})
             self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), width)
         self.assertEqual(covers.count("1"), 1)
+        self.act("library")
+        p.wait_for_selector("#localQ")
+        self.act("mf-browse")
+        p.wait_for_selector('#mf-status:has-text("42 models")')
+        p.reload()
+        p.wait_for_selector('#mf-status:has-text("Updated")')
+        self.assertEqual(calls.count(1), 1)
+        self.assertIn("Rescan", p.inner_text("#mf-scan-action"))
+        failed = True
+        self.act("mf-scan")
+        p.wait_for_selector('#mf-message:has-text("last saved list")')
+        p.fill("#mf-query", "unique")
+        self.assertEqual(p.locator(".mf-row").count(), 1)
+        self.assertIn("A unique spool", p.inner_text(".mf-row"))
+        p.fill("#mf-query", "")
+        failed = False
         fresh = True
         self.act("mf-scan")
         p.wait_for_selector('.mf-row[data-v="100"]')
@@ -990,4 +1027,99 @@ class Mobile(unittest.TestCase):
         p.click('nav a[href="#prepare"]')
         p.wait_for_selector("#fitmsg.good")
         self.assertEqual(p.locator("#scale").input_value(), "75")
+        self.assertFalse(self.errors)
+
+    def test_library_bottom_bar(self):
+        p = self.p
+        p.set_viewport_size({"width": 440, "height": 956})
+        p.add_style_tag(content=":root{--safe:34px;--header:127px}header{padding-top:62px}")
+        for sample in ("axis", "arc"):
+            p.set_input_files("#upload", ROOT / "samples" / f"{sample}.stl")
+            p.wait_for_selector("#fitmsg.good")
+            nav = p.locator("nav").bounding_box()
+            p.click('nav a[href="#library"]')
+            p.wait_for_selector("#localQ")
+        self.assertEqual(p.locator(".tile").count(), 2)
+        self.assertEqual(p.locator("nav").bounding_box(), nav)
+        self.assertEqual(nav["y"] + nav["height"], 956)
+        p.fill("#localQ", "nothing matches")
+        p.locator("#localQ").blur()
+        self.assertEqual(p.locator("nav").bounding_box(), nav)
+        p.fill("#localQ", "")
+        self.act("filter", "sample")
+        main = p.locator("#page")
+        for width, height in [(440, 956), (320, 660), (390, 760)]:
+            p.set_viewport_size({"width": width, "height": height})
+            main.evaluate("e => e.scrollTop = e.scrollHeight")
+            self.assertGreater(main.evaluate("e => e.scrollTop"), 0)
+            self.assertEqual(p.evaluate("window.scrollY"), 0)
+            nav = p.locator("nav").bounding_box()
+            self.assertEqual(nav["y"] + nav["height"], height)
+            tile = p.locator(".tile").last.bounding_box()
+            self.assertLessEqual(tile["y"] + tile["height"], nav["y"])
+        self.act("mf-browse")
+        p.wait_for_selector('[data-action="connect-catalog"]')
+        self.assertEqual(p.locator("nav").bounding_box(), nav)
+        self.assertEqual(main.evaluate("e => e.scrollTop"), 0)
+        p.set_viewport_size({"width": 1024, "height": 800})
+        self.assertLess(p.locator("nav").bounding_box()["y"], 150)
+        self.assertFalse(self.errors)
+
+    def test_phone_infill_and_supports(self):
+        p = self.p
+        p.set_viewport_size({"width": 320, "height": 700})
+        self.act("sample", "axis")
+        self.act("open-model")
+        p.wait_for_selector("#fitmsg.good")
+        self.assertEqual(p.inner_text("#infill-summary"), "15% infill")
+        self.act("jump-infill")
+        percent = p.locator("#infill-percent")
+        pattern = p.locator('[data-option="pattern"]')
+        self.assertGreaterEqual(percent.bounding_box()["y"], 65)
+        pattern.select_option("grid")
+        self.act("infill-value", "100")
+        self.assertTrue(pattern.is_disabled())
+        self.assertEqual(pattern.input_value(), "rectilinear")
+        self.act("infill-value", "0")
+        self.assertEqual(percent.input_value(), "0")
+        self.assertTrue(pattern.is_disabled())
+        p.locator("#infill-range").fill("33")
+        self.assertEqual(pattern.input_value(), "grid")
+        self.assertEqual(percent.input_value(), "33")
+        for invalid in ("", "-1", "100.1", "101", "5.5"):
+            percent.fill(invalid)
+            self.assertFalse(percent.evaluate("el => el.validity.valid"))
+        percent.fill("37")
+        self.assertEqual(p.locator("#infill-range").input_value(), "37")
+        self.assertEqual(p.inner_text("#infill-summary"), "37% infill")
+        self.assertFalse(p.is_visible("#support-options"))
+        self.act("support-mode", "on")
+        self.act("support-type", "tree")
+        p.check("#support-bed")
+        p.reload()
+        p.wait_for_selector("#fitmsg.good")
+        self.assertTrue(p.is_checked("#support-bed"))
+        self.assertEqual(
+            p.locator('[data-action="support-type"][aria-pressed="true"]').inner_text(), "Tree"
+        )
+        self.act("support-mode", "off")
+        self.assertFalse(p.is_visible("#support-options"))
+        p.reload()
+        p.wait_for_selector("#fitmsg.good")
+        self.assertEqual(
+            p.locator('[data-action="support-mode"][aria-pressed="true"]').inner_text(), "Off"
+        )
+        self.assertEqual(percent.input_value(), "37")
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        path = p.locator('a[download][href$="/download"]').get_attribute("href")
+        code = p.request.get(self.url + path).text()
+        for line in (
+            "sparse_infill_density = 37%",
+            "sparse_infill_pattern = grid",
+            "enable_support = 0",
+            "support_on_build_plate_only = 0",
+        ):
+            self.assertIn("; " + line, code)
         self.assertFalse(self.errors)

@@ -73,9 +73,9 @@ def options_schema() -> dict:
         "nozzle": _choice("Nozzle (mm)", 0.4, 0.6, 0.8),
         "layer": _number("Layer height", 0.2, 0.08, 0.56, "mm", 0.01),
         "copies": _number("Copies", 1, 1, 20),
-        "infill": _number("Infill", 15, 0, 100, "%"),
+        "infill": _number("Infill density", 15, 0, 100, "%"),
         "pattern": _choice(
-            "Pattern", "gyroid", "grid", "cubic", "rectilinear", "honeycomb", "adaptivecubic"
+            "Infill pattern", "gyroid", "grid", "cubic", "rectilinear", "honeycomb", "adaptivecubic"
         ),
         "walls": _number("Wall loops", 3, 1, 12),
         "supports": _choice("Supports", "off", "normal", "tree", "normal-bed", "tree-bed"),

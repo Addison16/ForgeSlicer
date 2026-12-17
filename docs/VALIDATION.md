@@ -1,4 +1,10 @@
-# ForgeSlice 0.6.2 verification
+# ForgeSlice 0.6.3 verification
+
+- Phone tests compare Prepare and Library navigation with simulated 62 px top and 34 px bottom safe areas. They check short, filtered and scrolling lists, Manyfold, viewport changes and desktop navigation. A physical iPhone is outside this test environment.
+- Chromium and WebKit exercise the slider, presets, input limits, pattern changes at 0% and 100%, Tree support settings and the Off switch. The downloaded OrcaSlicer G-code must specify 37% Grid infill, disabled supports and a cleared build-plate-only flag.
+- A 14-page Manyfold fixture checks pause, resume, filtering, duplicate removal, reopening, failure recovery and manual updates. The API tests cover sharing a scan, server restarts, automatic refresh of an expired list, an incomplete response and switching accounts. All use isolated test servers.
+
+## ForgeSlice 0.6.2 verification
 
 - Mobile tests cover first-time password setup, confirmation, sign-in from a separate browser context, password changes, session revocation and the generated-key upgrade path.
 - HTTP tests cover legacy session compatibility, first-run ownership checks, restarts, console recovery, conflicting updates, credential redaction and Docker-managed passwords. CI checks the saved verifier after restoring a private snapshot and switching to registry images.

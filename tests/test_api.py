@@ -124,6 +124,120 @@ class Api(unittest.TestCase):
         self.assertEqual(new["items"][0]["url"], "http://other/models/key")
         self.assertNotIn("Authorization", upstream.await_args.kwargs["headers"])
 
+    def wait_library(self, client):
+        for _ in range(150):
+            result = self.ok(client.get("/api/manyfold/library"))
+            if not result["scanning"]:
+                return result
+            time.sleep(0.02)
+        self.fail("The library scan did not finish.")
+
+    def test_manyfold_cache_restart_refresh_and_separation(self):
+        self.enterContext(
+            patch.dict(os.environ, {"MANYFOLD_URL": "http://one", "MANYFOLD_TOKEN": "private-key"})
+        )
+        path = "/api/manyfold/library"
+
+        def listing(name):
+            return dict(
+                member=[
+                    {
+                        "name": name,
+                        "@id": "/models/" + name,
+                        "caption": "long description",
+                        "creator": {"name": "Maker"},
+                    }
+                ],
+                totalItems=1,
+            )
+
+        upstream = self.enterContext(patch.object(main.sources, "_json", return_value=listing("Box")))
+        with self.client() as client:
+            self.assertEqual(client.get(path).status_code, 401)
+            self.assertEqual(client.post(path + "/rescan?scope=x").status_code, 401)
+            self.ok(client.post("/api/login", json={"password": self.key}))
+            first = self.wait_library(client)
+            self.assertEqual(first["items"], [dict(id="Box", title="Box", creator="Maker")])
+            self.assertEqual(upstream.await_count, 1)
+            record = store.get("catalogs", "manyfold")
+            self.assertTrue(record["fetched"])
+            self.assertNotIn("private-key", json.dumps(record))
+            self.assertNotIn("long description", json.dumps(record))
+            self.assertNotIn(record["identity"], json.dumps(first))
+
+        with patch.object(main.connections, "_scope_key", os.urandom(32)), self.client() as client:
+            self.ok(client.post("/api/login", json={"password": self.key}))
+            restored = self.ok(client.get(path))
+            self.assertNotEqual(restored["scope"], first["scope"])
+            self.assertEqual(restored["items"], first["items"])
+            self.assertFalse(restored["scanning"])
+            self.assertEqual(upstream.await_count, 1)
+            cursor = dict(revision=restored["revision"], offset=1, scope=restored["scope"])
+            self.assertEqual(self.ok(client.get(path, params=cursor))["items"], [])
+            upstream.return_value = dict(member=[], totalItems=8)
+            self.ok(client.post(path + "/rescan", params=cursor))
+            failed = self.wait_library(client)
+            self.assertIn("incomplete", failed["error"])
+            self.assertEqual(failed["items"], first["items"])
+            self.assertEqual(store.get("catalogs", "manyfold"), record)
+            self.assertEqual(upstream.await_count, 2)
+
+        # Simulate an old index at startup. No library request should be needed.
+        store.put("catalogs", dict(record, fetched=time.time() - 6 * 3600 - 1))
+        upstream.return_value = listing("New")
+        with self.client() as client:
+            self.ok(client.post("/api/login", json={"password": self.key}))
+            for _ in range(100):
+                if store.get("catalogs", "manyfold")["items"][0]["title"] == "New":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(upstream.await_count, 3)
+            new = self.ok(client.get(path))
+            self.assertEqual([row["title"] for row in new["items"]], ["New"])
+            self.assertNotIn("Box", json.dumps(new))
+            self.ok(
+                client.post(
+                    "/api/connections/manyfold/save",
+                    json={"url": "http://one", "auth": "token", "token": "other-account"},
+                )
+            )
+            self.assertIsNone(store.get("catalogs", "manyfold"))
+            self.assertEqual(client.get(path, params={"scope": new["scope"]}).status_code, 409)
+            upstream.return_value = listing("Other")
+            self.assertEqual(self.wait_library(client)["items"][0]["id"], "Other")
+            self.ok(client.post("/api/connections/manyfold/reset", json={}))
+            self.assertIsNone(store.get("catalogs", "manyfold"))
+
+    def test_manyfold_one_scan_for_multiple_clients(self):
+        self.enterContext(patch.dict(os.environ, {"MANYFOLD_URL": "http://one"}))
+        client = self.connected()
+        path = "/api/manyfold/library"
+
+        hold = True
+
+        async def page(number, scope):
+            while hold:
+                await asyncio.sleep(0.01)
+            return dict(items=[dict(id="m", title="M", creator="")], total=1, more=False)
+
+        upstream = self.enterContext(patch.object(main.sources, "manyfold_page", side_effect=page))
+        start = self.ok(client.get(path))
+        self.assertTrue(start["scanning"])
+        for _ in range(2):
+            self.assertTrue(
+                self.ok(client.post(path + "/rescan", params={"scope": start["scope"]}))["scanning"]
+            )
+        hold = False
+        self.assertEqual(self.wait_library(client)["items"][0]["title"], "M")
+        self.assertEqual(upstream.await_count, 1)
+
+        hold = True
+        with patch.dict(os.environ, {"MANYFOLD_TOKEN": "changed"}):
+            switched = self.ok(client.get(path))
+            self.assertFalse(switched["items"])
+            self.assertNotEqual(switched["scope"], start["scope"])
+            self.assertIsNone(store.get("catalogs", "manyfold"))
+
     def test_manyfold_change_test_reset_and_redaction(self):
         route = "/api/connections/manyfold/"
         self.enterContext(

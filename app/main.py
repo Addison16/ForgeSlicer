@@ -28,6 +28,7 @@ from . import (
     __version__,
     connections,
     extensions,
+    manyfold,
     mesh,
     monitor,
     nexprint,
@@ -181,13 +182,20 @@ async def lifespan(app):
     task = asyncio.create_task(worker_loop())
     alerts = asyncio.create_task(monitor.run())
     update_task = asyncio.create_task(updates.daily())
+    app.state.library = manyfold.Library()
+    refresh_library = asyncio.create_task(app.state.library.schedule())
     try:
         yield
     finally:
+        refresh_library.cancel()
+        scan = app.state.library.task
+        app.state.library.stop()
+        if scan:
+            await asyncio.gather(scan, return_exceptions=True)
         update_task.cancel()
         alerts.cancel()
         task.cancel()
-        await asyncio.gather(task, alerts, update_task, return_exceptions=True)
+        await asyncio.gather(task, alerts, update_task, refresh_library, return_exceptions=True)
 
 
 app = FastAPI(
@@ -597,6 +605,8 @@ async def configure_catalog(
                 return {"ok": True}
             put("connections", {"id": provider, "values": values})
         remove("featured", provider)
+        if provider == "manyfold":
+            app.state.library.invalidate()
         with connections.use():
             return {"providers": sources.providers(), "connection": connections.public(provider)}
 
@@ -636,6 +646,20 @@ async def featured_listing(provider, refresh):
         "fetched": cached["fetched"],
         "stale": bool(cached.get("failed")),
     }
+
+
+@app.get("/api/manyfold/library")
+async def library_status(scope: str = "", revision: str = "", offset: int = 0):
+    with connections.use():
+        return app.state.library.view(scope, revision, offset)
+
+
+@app.post("/api/manyfold/library/{action}")
+async def library_action(
+    action: Literal["pause", "resume", "rescan"], scope: str, revision: str = "", offset: int = 0
+):
+    with connections.use():
+        return app.state.library.view(scope, revision, offset, action)
 
 
 @app.get("/api/manyfold/models")

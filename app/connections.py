@@ -1,5 +1,6 @@
 """Per-request catalog settings. Stored overrides replace a complete credential set."""
 
+import hashlib
 import hmac
 import json
 import os
@@ -56,10 +57,14 @@ class CatalogChanged(ValueError):
     pass
 
 
+def manyfold_identity():
+    """Private cache binding across restarts. Never send this digest to a client."""
+    return hashlib.sha256(json.dumps([env(k) for k in _KEYS["manyfold"]]).encode()).hexdigest()
+
+
 def manyfold_scope(expected=""):
     """Opaque identity for this process, server and access grant."""
-    value = json.dumps([env(k) for k in _KEYS["manyfold"]]).encode()
-    current = hmac.digest(_scope_key, value, "sha256").hex()[:32]
+    current = hmac.digest(_scope_key, manyfold_identity().encode(), "sha256").hex()[:32]
     if expected and expected != current:
         raise CatalogChanged("The Manyfold connection changed. Rescan the library.")
     return current
