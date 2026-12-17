@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import (
+    __version__,
     connections,
     extensions,
     mesh,
@@ -203,7 +204,14 @@ async def lifespan(app):
         await asyncio.gather(task, alerts, update_task, return_exceptions=True)
 
 
-app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(
+    title="ForgeSlice",
+    version=__version__,
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 
 app.include_router(monitor.router)
@@ -346,6 +354,7 @@ def health():
 @app.get("/api/state")
 def state():
     return {
+        "version": __version__,
         "machines": orca.machines(),
         "default_print_code": print_code.DEFAULT,
         "options": orca.options_schema(),
@@ -374,7 +383,7 @@ def system_info():
     jobs = records("jobs")
     runtime = plugins.interpreter()
     return {
-        "version": "0.5.3",
+        "version": __version__,
         "orca": info["installed"],
         "desktop": info["studio"],
         "connected": bool(studio.sessions),

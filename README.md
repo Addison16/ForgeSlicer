@@ -1,28 +1,23 @@
 # ForgeSlicer
 
-**ForgeSlice** is a self-hosted mobile web app for the **Creality K1 Max, K1, K1C and K1 SE running SimpleAF**. Open it on your phone, choose a model and inspect the plate. The server ships with OrcaSlicer 2.5.4 and sends checked G-code to Moonraker only when you request it.
+**ForgeSlice** is a self-hosted mobile slicer for Creality K1 Max, K1, K1C and K1 SE printers running SimpleAF. Find a model on your phone, slice it with OrcaSlicer 2.5.4 and review the toolpath before sending it to Moonraker. Follow the print with a camera, temperatures and a live console.
 
-**Prebuilt Docker image** · `ghcr.io/addison16/forgeslicer:latest` · [Unraid, Compose and automatic updates](docs/registry.md). Use the registry instructions for managed containers. The local build commands below are for source installations.
+[Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-[Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
+## New in ForgeSlice 0.6.1
 
-## New in ForgeSlice 0.5.3
+| On your phone | What you can do |
+| --- | --- |
+| **Library → Manyfold** | [Connect your catalog](docs/sources.md#connecting-your-own-library), browse covers, search and sort while it scans, then choose the STL or 3MF to import. |
+| **Prepare → Start & end G-code** | [Edit the commands](docs/orca.md#edit-start-and-end-g-code) for the selected printer. Inspect the final values and re-slice when the code changes. |
+| **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
+| **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-Open **Live → Console** under the camera to follow printer messages. Expand the console to search recent commands, replies and alerts. Scroll up to hold your place and tap **Follow** to catch up. The same [read-only console](docs/printers.md#printer-console) is available inside the start and end G-code editor.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.1` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
-## ForgeSlice 0.5.2
+[Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 
-Choose **Settings → Printers → Start & end G-code** under a saved printer, or tap the same control in **Prepare**. Edit **Before print** and **After print** separately. Review the [SimpleAF requirements](docs/orca.md#edit-start-and-end-g-code), save and re-slice. New slices and editable 3MF exports use the saved settings. Existing jobs keep their original code.
-
-## ForgeSlice 0.5.1
-
-Open **Library → Manyfold** to see your [connected collection](docs/sources.md#connecting-your-own-library). You can also tap **Manyfold** in Discover with an empty search box. Browse, sort or search as names load. Tap **Pause**, **Resume** or **Rescan** to control the scan. Choose an STL or 3MF to save it and open Prepare. Your existing files stay under **Library → Saved**.
-
-## ForgeSlice 0.5.0
-
-- **Settings → Search sources → Connect Manyfold** lets you enter a server address, choose read access, test the connection and save it from your phone. **Connect Thingiverse** accepts an app token. Changes take effect immediately. See [catalog setup](docs/sources.md#connecting-your-own-library).
-- **Discover → Featured models** combines Printables features, Thingiverse features when connected and rotating ForgeSlice picks from GitHub. Swipe through models or choose **View all** to filter by site and browse Trending on Nexprint.
-- **Orca desktop** starts with the web app on standard Compose and Unraid installs. The phone checks for readiness automatically. Sign in to OrcaCloud and choose trusted plug-ins inside Orca.
+## Updating a source installation
 
 To update an existing Git installation, save any desktop projects, disconnect, back up your data and wait for idle printers and jobs. In the original ForgeSlicer directory run the following once.
 

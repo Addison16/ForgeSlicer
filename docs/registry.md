@@ -50,6 +50,10 @@ Use a Compose-aware updater for Compose deployments. Refresh both services toget
 
 ## What gets published
 
-[GitHub Actions](../.github/workflows/verify.yml) runs the application, desktop, backup, migration, slicing and browser tests before the publication job. It builds the production image, checks both services, pushes a `sha-<full-commit>` tag and verifies a pull. Only the current `main` commit can advance `latest`. A stable `vX.Y.Z` tag can publish `X.Y.Z`. A main build can also supply an unpublished version when the application, dependencies and pinned slicer match the last stable tag. Existing version tags are retained. Pull requests cannot publish.
+[GitHub Actions](../.github/workflows/verify.yml) runs the application, desktop, backup, migration, slicing and browser tests before publishing. The production image serves both the web app and desktop. Each successful build has a `sha-<full-commit>` tag. Only the current `main` commit can advance `latest`. Pull requests cannot publish.
+
+To cut a release, set [app/VERSION](../app/VERSION) to a new version such as `X.Y.Z` and add `docs/releases/vX.Y.Z.md` in the same commit on `main`. Start the document with a Markdown title, a blank line and the release notes. Update the README for the new release. After verification the workflow publishes the numbered image, checks that it matches `latest`, then creates the GitHub release and its `vX.Y.Z` tag on that exact commit. Existing numbered images are never overwritten. An explicit tag build must match the application version and cannot move `latest`.
+
+See [v0.6.1](releases/v0.6.1.md) for the first release using this process. The earlier [v0.6.0 packaging release](releases/v0.6.0.md) retains its original application version.
 
 The image includes notices and source links under `/usr/share/doc/forgeslice`. It contains the pinned OrcaSlicer from the repository. An operator's local Orca pin, access key, settings, models and jobs are outside the GitHub build.

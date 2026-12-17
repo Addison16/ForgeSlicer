@@ -21,7 +21,7 @@ from zipfile import ZipFile
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
-from app import orca, store
+from app import __version__, orca, store
 
 # Importing the server configures its file creation mask. Avoid leaking that
 # process-wide change to the rest of the test suite.
@@ -424,6 +424,14 @@ class Api(unittest.TestCase):
             for key in ("filament", "temp", "nozzle", "machine_start_gcode", "post_process", "copies"):
                 self.assertNotIn(key, controls)
             self.assertEqual(len(store.records("jobs")), 1)
+
+    def test_release_version_is_consistent(self):
+        client = self.connected()
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(self.ok(client.get("/api/system"))["version"], __version__)
+        self.assertEqual(self.ok(client.get("/api/state"))["version"], __version__)
+        self.assertEqual(main.app.version, __version__)
+        self.assertTrue(main.sources.UA.startswith(f"ForgeSlice/{__version__} "))
 
     def test_diagnostics_privacy_and_status(self):
         c = self.connected()

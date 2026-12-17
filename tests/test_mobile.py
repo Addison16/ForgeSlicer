@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-from app import orca
+from app import __version__, orca
 from app.updates import installed as orca_version
 
 try:
@@ -526,6 +526,15 @@ class Mobile(unittest.TestCase):
         p = self.p
         p.set_viewport_size({"width": 320, "height": 700})
         self.act("settings")
+        about = p.locator("details").filter(has=p.locator('summary:has-text("About ForgeSlice")')).last
+        about.locator("summary").first.click()
+        self.assertIn(f"ForgeSlice {__version__}", about.inner_text())
+        self.assertTrue(
+            about.locator('a:has-text("Release notes")')
+            .get_attribute("href")
+            .endswith("/v" + __version__)
+        )
+        self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
         self.act("updates")
         p.wait_for_selector(".version-card")
         self.assertIn(orca_version(), p.locator(".version-card").inner_text())

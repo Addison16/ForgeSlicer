@@ -14,12 +14,13 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import httpx
 
+from . import __version__
 from .connections import env as _env
 
 PAGE = 18
 MAX_FILE = 80 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
-UA = "ForgeSlice/0.5.3 (self-hosted 3D printing)"
+UA = f"ForgeSlice/{__version__} (self-hosted 3D printing)"
 PRINTABLES = "https://api.printables.com/graphql/"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
 THING = "https://api.thingiverse.com"

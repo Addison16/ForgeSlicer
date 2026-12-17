@@ -1,4 +1,13 @@
-# ForgeSlice 0.5.3 verification
+# ForgeSlice 0.6.1 verification
+
+- The release checks cover the application version reported by the API, catalog client and mobile About panel. The release workflow checks the version and revision on the actual Docker image.
+- The [verification workflow](../.github/workflows/verify.yml) exercises the local simulator, catalog fixtures, browser flows, Orca desktop, slicing and backup restoration. Physical printers and individual Manyfold installations require local verification.
+
+## Development history
+
+The entries below retain the version numbers reported by earlier builds. The v0.6.0 packaging tag preceded the 0.5.1 through 0.5.3 application changes. [Release 0.6.1](releases/v0.6.1.md) includes all three.
+
+## ForgeSlice 0.5.3 verification
 
 - Chromium and WebKit tests exercise the live console at 320, 390 and 844 pixel widths. They check hold and follow, search, alert filtering, markup shown as text, switching printers, camera independence on console failure and reading messages without discarding G-code edits.
 - The HTTP tests cover sign-in, printer revisions, unchanged history, bounded output, masking the configured printer key and a fixed read-only Moonraker endpoint. The local printer simulator supplies messages for print activity and controls. No physical printer is used.

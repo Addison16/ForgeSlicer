@@ -101,6 +101,8 @@ jobs:
     timeout-minutes: 25
     env:
       IMAGE: ghcr.io/addison16/forgeslicer
+    outputs:
+      release: ${{ steps.push.outputs.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,17 +112,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          version=$(cat app/VERSION)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::Version tag and app/VERSION disagree."
+            exit 1
+          fi
           export FORGESLICE_TAG="sha-$GITHUB_SHA"
           docker build --platform linux/amd64 --target production \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.documentation=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md" \
             --label "org.opencontainers.image.title=ForgeSlice" \
-            --label "org.opencontainers.image.description=Mobile slicer and Orca desktop for SimpleAF printers" \
+            --label "org.opencontainers.image.description=Mobile OrcaSlicer for SimpleAF K1 printers with Manyfold and a live Moonraker console" \
             --tag "$IMAGE:$FORGESLICE_TAG" .
           compose=(docker compose -f compose.yaml -f compose.ghcr.yaml)
           trap '"${compose[@]}" down -v' EXIT
           "${compose[@]}" up --no-build --pull never -d --wait --wait-timeout 240 forgeslice studio
           curl -fsS http://127.0.0.1:8486/health
+          test "$("${compose[@]}" exec -T forgeslice python -c 'import app; print(app.__version__)')" = "$version"
           for service in forgeslice studio; do
             test "$(docker inspect --format '{{.Config.Image}}' "$("${compose[@]}" ps -q "$service")")" = "$IMAGE:$FORGESLICE_TAG"
           done
@@ -133,6 +144,7 @@ jobs:
               assert client.recv(12).startswith(b"RFB ")
           PY
       - name: Push commit and release tags, then promote current main
+        id: push
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -146,30 +158,46 @@ jobs:
           docker push "$source_image"
           docker pull "$source_image"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$source_image")" = "$GITHUB_SHA"
-          # A new packaging workflow can also publish the last stable application
-          # release when the application, dependencies and Orca pin are unchanged.
-          release=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD || true)
-          if [[ $GITHUB_REF_TYPE == tag ]]; then release=$GITHUB_REF_NAME; fi
-          if [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
-             git diff --quiet "$release" HEAD -- app/ profiles/ samples/ static/ requirements.txt docker/orca.lock docker/install-orca.sh docker/desktop.sh; then
-            versioned="$IMAGE:${release#v}"
-            if docker manifest inspect "$versioned" >/dev/null 2>"$RUNNER_TEMP/lookup"; then
-              echo "Keeping published release $versioned"
-            elif grep -Eiq 'manifest unknown|no such manifest|manifest_unknown|not found' "$RUNNER_TEMP/lookup"; then
-              docker tag "$source_image" "$versioned"
-              docker push "$versioned"
-            else
-              cat "$RUNNER_TEMP/lookup" >&2
-              exit 1
-            fi
-          fi
-          # A slow build, a rerun of an old commit or a tag push must never roll back latest.
+          version=$(cat app/VERSION)
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$source_image")" = "$version"
+          tag="v$version"
+          notes="docs/releases/$tag.md"
+          release=false
+          # An ordinary main push publishes latest. Adding release notes and
+          # changing the version together explicitly requests a GitHub release.
           if [[ $GITHUB_REF == refs/heads/main ]]; then
             head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
             if [[ $head != "$GITHUB_SHA" ]]; then
               echo "A newer commit is on main. Skipping promotion."
               exit 0
             fi
+            if [[ -s $notes ]] && ! git diff --quiet HEAD^ HEAD -- app/VERSION &&
+               [[ $(git diff --diff-filter=A --name-only HEAD^ HEAD -- "$notes") == "$notes" ]]; then
+              release=true
+              if git show-ref --verify --quiet "refs/tags/$tag"; then
+                test "$(git rev-list -n1 "$tag")" = "$GITHUB_SHA"
+              fi
+            fi
+          fi
+          if [[ $release == true || $GITHUB_REF_TYPE == tag ]]; then
+            versioned="$IMAGE:$version"
+            if docker manifest inspect "$versioned" >/dev/null 2>"$RUNNER_TEMP/lookup"; then
+              docker pull "$versioned"
+              test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$versioned")" = "$GITHUB_SHA"
+              echo "Reusing the existing release build of this commit."
+            elif grep -Eiq 'manifest unknown|no such manifest|manifest_unknown|not found' "$RUNNER_TEMP/lookup"; then
+              docker tag "$source_image" "$versioned"
+              docker push "$versioned"
+              docker pull "$versioned"
+              test "$(docker image inspect --format '{{.Id}}' "$versioned")" = "$(docker image inspect --format '{{.Id}}' "$source_image")"
+            else
+              cat "$RUNNER_TEMP/lookup" >&2
+              exit 1
+            fi
+            source_image=$versioned
+          fi
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
             docker tag "$source_image" "$IMAGE:latest"
             docker push "$IMAGE:latest"
             docker pull "$IMAGE:latest"
@@ -179,5 +207,54 @@ jobs:
               echo "Verified anonymous pull of $IMAGE:latest" | tee -a "$GITHUB_STEP_SUMMARY"
             else
               echo "::notice::Anonymous pull unavailable. Check GHCR package visibility or sign in on the Docker host."
+            fi
+            if [[ $release == true ]]; then echo "release=$tag" >> "$GITHUB_OUTPUT"; fi
+          fi
+
+  release:
+    name: Publish GitHub release
+    needs: publish
+    if: >-
+      github.repository == 'Addison16/ForgeSlicer' &&
+      github.ref == 'refs/heads/main' &&
+      needs.publish.outputs.release != ''
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
+      - name: Publish verified revision with its release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.publish.outputs.release }}
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          file="docs/releases/$TAG.md"
+          title=$(sed -n '1s/^# //p' "$file")
+          test -n "$title"
+          tail -n +3 "$file" > "$RUNNER_TEMP/notes"
+          test -s "$RUNNER_TEMP/notes"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --latest \
+              --title "$title" --notes-file "$RUNNER_TEMP/notes"
+          fi
+          test "$(gh api "$repo/git/ref/tags/$TAG" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release view "$TAG" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Backfill the original packaging release only if its notes are still blank.
+          if [[ $TAG == v0.6.1 ]]; then
+            prior=$(gh api "$repo/releases/tags/v0.6.0" --jq '(.name // "") + (.body // "")')
+            if [[ -z $prior ]]; then
+              file=docs/releases/v0.6.0.md
+              tail -n +3 "$file" > "$RUNNER_TEMP/previous"
+              gh release edit v0.6.0 --title "$(sed -n '1s/^# //p' "$file")" --notes-file "$RUNNER_TEMP/previous"
             fi
           fi

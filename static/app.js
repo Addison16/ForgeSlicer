@@ -1250,7 +1250,15 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.3 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group(
+      'About ForgeSlice',
+      `<p>ForgeSlice ${esc(db.version)} · Self-hosted</p>
+        <p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>
+        <div>${link('https://github.com/Addison16/ForgeSlicer/releases/tag/v' + encodeURIComponent(db.version), 'Release notes')}</div>
+        <div>${link('https://github.com/Addison16/ForgeSlicer/blob/main/LICENSE', 'Apache 2.0 license')}</div>
+        <div>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}</div>`,
+      'info',
+    )}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
