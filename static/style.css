@@ -377,6 +377,46 @@ nav:not(:empty) {
   border-top: 1px solid #ffffff12;
   z-index: 12;
 }
+/* On phones all normal routes share the same frame, even with zero results.
+   The safe area belongs to the navigation row, never to the scrolling content. */
+@media (max-width: 839.98px) {
+  body.app-shell:not(:has(.nex-view)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    height: 100%;
+    height: max(100%, 100dvh);
+    overflow: hidden;
+  }
+  body.app-shell main:not(:has(.nex-view)) {
+    min-height: 0;
+    margin-block: 0;
+    padding-bottom: 36px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 12px;
+  }
+  body.app-shell:has(dialog[open], .feed.full) main {
+    overflow-y: hidden;
+  }
+  body.app-shell nav:not(:empty) {
+    position: static;
+  }
+  body.app-shell main:has(.actionbar) {
+    padding-bottom: 0;
+    scroll-padding-bottom: 90px;
+  }
+  /* Use the whole scroll area as the sticky boundary, including the model preview. */
+  body.app-shell .studio:has(.actionbar),
+  body.app-shell .studio > div:has(> .actionbar) {
+    display: contents;
+  }
+  body.app-shell .actionbar {
+    position: sticky;
+    bottom: 0;
+    margin: 18px calc(-1 * var(--gap)) 0;
+  }
+}
 nav a {
   position: relative;
   color: #a4a7b2;
@@ -2135,30 +2175,6 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 #catalog-form .row button {min-height: 52px;}
 
 /* Local models and the connected Manyfold library */
-@media (max-width: 839.98px) {
-  /* Keep navigation in its own viewport row, even when the results are too short to scroll. */
-  body.library {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    height: 100%;
-    height: max(100%, 100dvh);
-    overflow: hidden;
-  }
-  body.library main {
-    min-height: 0;
-    margin-block: 0;
-    padding-bottom: 36px;
-    overflow-y: auto;
-    overscroll-behavior-y: contain;
-  }
-  body.library:has(dialog[open]) main {
-    overflow-y: hidden;
-  }
-  body.library nav:not(:empty) {
-    position: static;
-  }
-}
 .library-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -161,6 +161,7 @@ export function plates(ui) {
   }
   function filtered(jobs) {
     const q = term.toLowerCase().trim()
+    if (!q && filters === 'all') return jobs
     return jobs.filter(
       (j) =>
         (filters === 'all' ||

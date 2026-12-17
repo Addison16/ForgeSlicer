@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+from PIL import Image
+
 from app import __version__, orca
 from app.updates import installed as orca_version
 
@@ -92,11 +94,13 @@ class Mobile(unittest.TestCase):
             service_workers="block"
             if self._testMethodName.startswith(
                 (
+                    "test_jobs_refresh",
                     "test_partial_search",
                     "test_nexprint",
                     "test_featured",
                     "test_manyfold_library",
                     "test_console_live",
+                    "test_live_fullscreen",
                 )
             )
             else "allow",
@@ -1122,4 +1126,159 @@ class Mobile(unittest.TestCase):
             "support_on_build_plate_only = 0",
         ):
             self.assertIn("; " + line, code)
+        self.assertFalse(self.errors)
+
+    def test_mobile_navigation_shell(self):
+        p = self.p
+        p.set_viewport_size({"width": 440, "height": 956})
+        p.add_style_tag(content=":root{--safe:34px;--header:127px}header{padding-top:62px}")
+        main = p.locator("#page")
+        nav = p.locator("nav")
+
+        def check_layout():
+            height = p.viewport_size["height"]
+            width = p.viewport_size["width"]
+            box = nav.bounding_box()
+            self.assertEqual(box, dict(x=0, y=height - 103, width=width, height=103))
+            self.assertEqual(main.bounding_box()["height"], height - 103 - 127)
+            self.assertEqual(main.bounding_box()["y"], 127)
+            self.assertEqual(p.evaluate("window.scrollY"), 0)
+            self.assertTrue(main.evaluate("e=>e.scrollWidth<=e.clientWidth"))
+            self.assertEqual(p.evaluate("document.documentElement.scrollHeight"), height)
+
+        for tab in ("jobs", "live", "prepare", "library", "discover", "settings"):
+            with self.subTest(tab=tab):
+                if tab == "settings":
+                    self.act("settings")
+                else:
+                    p.click(f'nav a[href="#{tab}"]')
+                p.wait_for_selector("body." + tab)
+                self.assertEqual(main.evaluate("e=>e.scrollTop"), 0)
+                check_layout()
+                for width, height in [(320, 660), (390, 760), (768, 390), (440, 956)]:
+                    p.set_viewport_size({"width": width, "height": height})
+                    main.evaluate("el=>el.scrollTop=el.scrollHeight")
+                    check_layout()
+        self.assertGreater(main.evaluate("e=>e.scrollTop"), 0)
+        p.click('nav a[href="#jobs"]')
+        p.wait_for_selector("#jobs")
+        p.set_viewport_size({"width": 1024, "height": 800})
+        self.assertLess(nav.bounding_box()["y"], 100)
+        self.assertFalse(self.errors)
+
+    def test_jobs_refresh(self):
+        p = self.p
+        p.set_viewport_size({"width": 440, "height": 956})
+        p.add_style_tag(content=":root{--safe:34px;--header:127px}header{padding-top:62px}")
+        data = []
+
+        def job(i):
+            return dict(
+                id=str(i),
+                state="ready",
+                title=f"Plate {i}",
+                machine="k1max",
+                created=1710000000 - i,
+                history=[],
+                options=dict(filament="PETG"),
+                progress=100,
+            )
+
+        p.route("**/api/jobs", lambda r: r.fulfill(json=data))
+        p.click('nav a[href="#jobs"]')
+        p.wait_for_selector("#jobs .empty")
+        nav = p.locator("nav").bounding_box()
+        data.append(job(1))
+        p.wait_for_selector("#jobs .job")
+        self.assertTrue(p.is_visible("#job-search"))
+        self.assertEqual(p.locator("nav").bounding_box(), nav)
+        p.fill("#job-search", "no matches")
+        p.wait_for_selector("#jobs .empty")
+        self.assertEqual(p.locator("nav").bounding_box(), nav)
+        self.act("clear-jobs")
+        data.extend(job(i) for i in range(2, 26))
+        data[0].update(state="slicing", progress=20)
+        p.wait_for_selector('#jobs progress[value="20"]')
+        main = p.locator("#page")
+        main.evaluate("el=>el.scrollTop=el.scrollHeight")
+        self.assertGreater(main.evaluate("el=>el.scrollTop"), 0)
+        last = p.locator('.job[data-v="25"]')
+        pos = last.bounding_box()
+        self.assertLessEqual(pos["y"] + pos["height"], nav["y"])
+        original = last.element_handle()
+        last.focus()
+        data[0]["progress"] = 72
+        p.wait_for_selector('#jobs progress[value="72"]')
+        self.assertTrue(original.evaluate("e=>e.isConnected && e===document.activeElement"))
+        self.assertEqual(last.bounding_box(), pos)
+        self.assertEqual(p.locator("nav").bounding_box(), nav)
+        data.insert(0, job(26))
+        p.wait_for_selector('.job[data-v="26"]')
+        self.assertEqual(last.bounding_box(), pos)
+        self.assertEqual(p.locator("#qbadge").inner_text(), "1")
+        data.pop(0)
+        p.wait_for_selector('.job[data-v="26"]', state="detached")
+        self.assertTrue(original.evaluate("e=>e.isConnected && e===document.activeElement"))
+        self.assertEqual(last.bounding_box(), pos)
+        data.clear()
+        p.wait_for_selector("#jobs .empty")
+        self.assertFalse(p.is_visible("#job-search"))
+        self.assertEqual(p.locator("nav").bounding_box(), nav)
+        self.assertFalse(self.errors)
+
+    def test_live_fullscreen_connection_loss(self):
+        p = self.p
+        port = local_port()
+        sim = self.start(port, "/server/webcams/list", "tools.simulator", "--port", str(port))
+        self.act("pick-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "Test camera")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector("#camera")
+        self.act("full-cam")
+        p.wait_for_selector("#feed.full")
+        fullscreen = p.locator("#feed").bounding_box()
+        for key, expected in dict(x=0, y=0, width=390, height=844).items():
+            self.assertAlmostEqual(fullscreen[key], expected, delta=0.5)
+        self.assertTrue(p.get_by_role("button", name="Exit fullscreen").is_visible())
+        p.route(
+            "**/api/printers/*/status", lambda r: r.fulfill(status=503, json={"detail": "Disconnected"})
+        )
+        p.wait_for_selector('#feed:has-text("Feed disconnected")')
+        self.assertEqual(p.locator("#feed.full").count(), 0)
+        p.click('nav a[href="#jobs"]')
+        p.wait_for_selector("#jobs")
+        self.assertFalse(self.errors)
+
+    def test_model_preview_and_mobile_actions(self):
+        p = self.p
+        p.set_viewport_size({"width": 440, "height": 956})
+        p.add_style_tag(content=":root{--safe:34px;--header:127px}header{padding-top:62px}")
+        p.set_input_files("#upload", ROOT / "samples" / "axis.stl")
+        p.wait_for_selector("#fitmsg.good")
+
+        def check_color(channel):
+            # Check the visible model at the center of the bed, away from the swatches.
+            for _ in range(5):
+                with Image.open(io.BytesIO(p.locator("#model").screenshot())) as image:
+                    rgb = image.getpixel((image.width // 2, image.height // 2))[:3]
+                    if rgb[channel] > 100 and rgb[channel] > 1.5 * rgb[2 - channel]:
+                        return
+            self.fail(f"Missing or stale preview at the center of the bed: {rgb}")
+
+        check_color(0)
+        self.act("color", "#347de4")
+        check_color(2)
+        for screen in ("prepare", "review"):
+            if screen == "review":
+                p.click("#slice")
+                p.wait_for_selector("#slider", timeout=45000)
+            for width, height in ((320, 660), (667, 375), (440, 956)):
+                p.set_viewport_size({"width": width, "height": height})
+                for offset in ("0", "e.scrollHeight"):
+                    p.locator("#page").evaluate(f"e=>e.scrollTop={offset}")
+                    actions = p.locator(".actionbar").bounding_box()
+                    self.assertEqual(actions["width"], width)
+                    self.assertAlmostEqual(actions["y"] + actions["height"], height - 103, delta=0.5)
+                    self.assertEqual(p.evaluate("window.scrollY"), 0)
         self.assertFalse(self.errors)

@@ -40,13 +40,13 @@ const duration = (sec) =>
       : sec >= 60
         ? Math.round(sec / 60) + 'm'
         : Math.round(sec) + 's'
-const date = (t) =>
-  new Date(t * 1000).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  })
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+})
+const date = (t) => dateFormat.format(new Date(t * 1000))
 const params = (obj) => new URLSearchParams(obj).toString()
 const logo = `<img src="/static/mark.svg" width="32" height="32" alt="">Forge<span>Slice</span>`
 const spinner = `<span class="spinner" aria-label="Loading"></span>`
@@ -304,6 +304,7 @@ function clean() {
 }
 function chrome() {
   document.body.className = route
+  if (route !== 'desktop') document.body.classList.add('app-shell')
   header.innerHTML = `<div class="top"><a href="#discover" class="brand">${logo}</a>
   <div class="row">${btn('pick-printer', `<span class="dot"></span><span class="truncate">${esc(printer()?.name || 'Add printer')}</span>${i('chevron-down', 14)}`, '', 'printerpick')}
   ${ib('settings', 'settings', 'Settings', '', 'icon plain')}</div></div>`
@@ -319,7 +320,17 @@ function chrome() {
 }
 function badge() {
   const el = $('#qbadge')
-  if (el) el.textContent = db.jobs.filter((j) => ['slicing', 'queued'].includes(j.state)).length || ''
+  if (!el) return
+  const count = db.jobs.filter((j) => ['slicing', 'queued'].includes(j.state)).length
+  const label = count ? String(count) : ''
+  if (el.textContent !== label) el.textContent = label
+}
+function pageScroller() {
+  return page.scrollHeight > page.clientHeight ? page : document.scrollingElement
+}
+function scrollToTop() {
+  page.scrollTop = 0
+  window.scrollTo({ top: 0, behavior: 'instant' })
 }
 function render() {
   if (!db) return
@@ -328,8 +339,7 @@ function render() {
   ;[route, routeId] = location.hash.slice(1).split('/')
   if (![...tabs.map((t) => t[0]), 'review', 'settings', 'desktop'].includes(route)) route = 'discover'
   chrome()
-  page.scrollTop = 0
-  window.scrollTo({ top: 0, behavior: 'instant' })
+  scrollToTop()
   ;({ discover, library, prepare, jobs, review, live, settings, desktop: studio.desktop })[route]()
 }
 function thumb(m) {
@@ -956,37 +966,84 @@ function lastTransfer(j) {
 const stateLabel = (s) =>
   ({ ready: 'Sliced', slicing: 'Slicing', queued: 'Queued', failed: 'Failed', cancelled: 'Cancelled' })[s] ||
   s
-function jobRows() {
-  if (!db.jobs.length)
-    return empty(
-      'history',
-      'No jobs yet',
-      'Sliced plates and sent files will appear here.',
-      btn('prepare', 'Prepare a model', 'layers', 'primary'),
-    )
-  const items=plateTools.filtered(db.jobs)
-  if(!items.length)return empty('search','No matching jobs','Try a different filter or search.',btn('clear-jobs','Clear filters','x'))
-  return items
-    .map(
-      (j) => `<button class="job" data-action="job" data-v="${j.id}">${thumb(j)}<span class="grow">
+function jobContent(j) {
+  return `${thumb(j)}<span class="grow">
   <strong class="truncate">${esc(j.title)}</strong>
-  <small>${esc(machine(j.machine).name)} · ${esc(j.options.filament || 'PLA')}</small>
+  <small>${esc(machine(j.machine).name)} · ${esc(j.metrics?.effective?.filament || j.options.filament || 'PLA')}</small>
   <small>${date(j.created)}${j.kind === 'project' ? ' · 3MF' : j.metrics ? ' · ' + duration(j.metrics.time_seconds) : ''}</small>
   ${j.state === 'slicing' ? progress(j.progress) : ''}</span>
-  <span class="pill ${j.state}">${esc(lastTransfer(j))}</span>${i('chevron-right', 16)}</button>`,
-    )
-    .join('')
+  <span class="pill ${esc(j.state)}">${esc(lastTransfer(j))}</span>${i('chevron-right', 16)}`
+}
+
+// Keep each job's button, scroll position and keyboard focus through background updates.
+const renderedJobs = new WeakMap()
+function redrawJobs(preservePosition = false) {
+  const list = $('#jobs')
+  if (!list) return
+  if (Boolean(db.jobs.length) !== Boolean($('#job-search'))) return jobs()
+  const items = plateTools.filtered(db.jobs)
+  if (!items.length) {
+    if (!$('.empty', list)) {
+      list.innerHTML = db.jobs.length
+        ? empty('search', 'No matching jobs', 'Try a different filter or search.', btn('clear-jobs', 'Clear filters', 'x'))
+        : empty('history', 'No jobs yet', 'Sliced plates and sent files will appear here.',
+            btn('prepare', 'Prepare a model', 'layers', 'primary'))
+    }
+    return
+  }
+
+  const scroller = pageScroller()
+  const rows = new Map([...list.children].map(row => [row.dataset.v, row]))
+  const visible = new Set(items.map(job => job.id))
+  let anchor, top
+  if (preservePosition && scroller.scrollTop > 0) {
+    const edge = header.getBoundingClientRect().bottom
+    for (const row of rows.values()) {
+      const rect = row.getBoundingClientRect()
+      if (rect.bottom > edge && visible.has(row.dataset.v)) {
+        anchor = row
+        top = rect.top
+        break
+      }
+    }
+  }
+  for (const [id, row] of rows) {
+    if (!visible.has(id)) row.remove()
+  }
+  for (const [index, job] of items.entries()) {
+    const row = rows.get(job.id) || document.createElement('button')
+    if (!row.dataset.v) {
+      row.className = 'job'
+      row.dataset.action = 'job'
+      row.dataset.v = job.id
+    }
+    const html = jobContent(job)
+    if (renderedJobs.get(row) !== html) {
+      row.innerHTML = html
+      renderedJobs.set(row, html)
+    }
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null)
+  }
+  if (anchor?.isConnected) {
+    const shift = anchor.getBoundingClientRect().top - top
+    if (shift) scroller.scrollTop += shift
+  }
 }
 function jobs() {
-  page.innerHTML =
-    title('Jobs', ib('refresh', 'refresh-cw', 'Refresh jobs')) + (db.jobs.length?plateTools.controls():'') + `<div id="jobs">${jobRows()}</div>`
+  page.innerHTML = title('Jobs', ib('refresh', 'refresh-cw', 'Refresh jobs')) +
+    (db.jobs.length ? plateTools.controls() : '') + '<div id="jobs"></div>'
+  redrawJobs()
 }
 const progress = (n) =>
   `<progress aria-label="Progress" value="${Math.max(0, Math.min(n, 100))}" max="100"></progress>`
 const stat = (icon, label, val) =>
   `<div class="stat"><small>${i(icon, 15)}${label}</small><strong>${esc(val)}</strong></div>`
+function jobPhase(j) {
+  if (j.state === 'queued') return 'Waiting for OrcaSlicer'
+  return (j.kind === 'project' ? 'Building 3MF · ' : 'Slicing plate · ') + j.progress + '%'
+}
 function jobProgress(j) {
-  return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${j.state === 'queued' ? 'Waiting for OrcaSlicer' : (j.kind === 'project' ? 'Building 3MF · ' : 'Slicing plate · ') + j.progress + '%'}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', j.kind === 'project'?'Cancel export':'Cancel slice', 'x', '', j.id)}</div>`
+  return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${jobPhase(j)}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', j.kind === 'project'?'Cancel export':'Cancel slice', 'x', '', j.id)}</div>`
 }
 function review() {
   const j = find('jobs', routeId)
@@ -1237,6 +1294,17 @@ function live() {
 }
 let sensing = '',
   camTimer
+function setCameraFull(full) {
+  const feed = $('#feed')
+  if (!feed) return
+  feed.classList.toggle('full', full)
+  const button = $('[data-action="full-cam"]', feed)
+  if (!button) return
+  const label = full ? 'Exit fullscreen' : 'Expand camera'
+  button.setAttribute('aria-label', label)
+  button.title = label
+  button.innerHTML = i(full ? 'x' : 'expand')
+}
 function feed(force = false) {
   const el = $('#feed')
   if (!el) return
@@ -1246,11 +1314,13 @@ function feed(force = false) {
   clearTimeout(camTimer)
   el.dataset.key = key
   if (!status.camera) {
+    setCameraFull(false)
     el.innerHTML = `<div>${i('video-off', 30)}<p>Camera unavailable</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
     return
   }
   el.innerHTML = `<img id="camera" alt="Live printer camera"><span class="livepill">${liveStream ? 'LIVE' : 'STILLS'}</span>
     <div class="camtools">${ib('reload-cam', 'refresh-cw', 'Reconnect') + ib('toggle-cam', liveStream ? 'camera' : 'video', liveStream ? 'Use snapshots' : 'Live stream') + ib('full-cam', 'expand', 'Expand camera')}</div>`
+  if (el.classList.contains('full')) setCameraFull(true)
   const img = $('#camera')
   const reload = () => {
     if (!img.isConnected || document.hidden) return
@@ -1261,8 +1331,10 @@ function feed(force = false) {
     if (liveStream) {
       liveStream = false
       feed(true)
-    } else
+    } else {
+      setCameraFull(false)
       el.innerHTML = `<div>${i('video-off', 30)}<p>Couldn’t load the feed.</p>${btn('reload-cam', 'Reconnect', 'refresh-cw', 'compact')}</div>`
+    }
   }
   if (!liveStream)
     img.onload = () => {
@@ -1325,6 +1397,7 @@ async function sense() {
         $('#sensors').innerHTML = note('Printer status unavailable. Reconnecting…', 'wifi-off', 'warn')
       if ($('#feed')) {
         $('#display-message').textContent = ''
+        setCameraFull(false)
         $('#feed').dataset.key = ''
         $('#feed').innerHTML = 'Feed disconnected'
       }
@@ -1410,7 +1483,7 @@ const nex = createNexprint({
 const plateTools = plates({
   api, $, esc, btn, i, size, note, toast, sheet, close, find, pairs, thumb, date,
   selectedDraft:()=>draft, settings:dOptions, db:()=>db, save:()=>updateSetup(),
-  submit:submitSlice, redraw:()=>{if($('#jobs'))$('#jobs').innerHTML=jobRows()}, renderJobs:jobs,
+  submit:submitSlice, redraw:redrawJobs, renderJobs:jobs,
 })
 const studio = workshop({
   api, $, esc, i, page, btn, ib, sheet, note, size, close, toast, link, confirmAction, report, date, refresh, settings, navTo,
@@ -1536,12 +1609,12 @@ const actions = {
   },
   next: () => {
     searchPage++
-    window.scrollTo(0, 0)
+    scrollToTop()
     doSearch()
   },
   prev: () => {
     searchPage--
-    window.scrollTo(0, 0)
+    scrollToTop()
     doSearch()
   },
   sample: (v) => details(find('samples', v), true),
@@ -1556,7 +1629,7 @@ const actions = {
   favorite: async (v) => {
     const m = await lookup(v)
     Object.assign(m, await api('models/' + m.id, { favorite: !m.favorite }, 'PATCH'))
-    const scroller = route === 'library' && page.scrollHeight > page.clientHeight ? page : document.scrollingElement
+    const scroller = pageScroller()
     const y = scroller.scrollTop
     if (modal.open) close()
     if (route === 'library') showLibrary()
@@ -1666,7 +1739,7 @@ const actions = {
     liveStream = true
     feed(true)
   },
-  'full-cam': () => $('#feed').classList.toggle('full'),
+  'full-cam': () => setCameraFull(!$('#feed').classList.contains('full')),
   password: passwordSheet,
   'reveal-password': (name, button) => {
     const input = button.form.elements.namedItem(name)
@@ -1883,6 +1956,7 @@ document.addEventListener('change', (e) => {
     if (option === 'filament') updateSetup()
   }
 })
+let pollingJobs = null
 async function poll() {
   if (!db || document.hidden) return
   consoleView.poll()
@@ -1897,21 +1971,28 @@ async function poll() {
     }).catch(()=>{})
   }
   if (route !== 'jobs' && !db.jobs.some((j) => ['queued', 'slicing'].includes(j.state))) return
+  if (pollingJobs === pageCycle) return
   const cycle = pageCycle,
     prev = find('jobs', routeId)
+  pollingJobs = cycle
   try {
     const items = await api('jobs')
     if (cycle !== pageCycle || !db) return
     db.jobs = items
     badge()
-    if (route === 'jobs' && $('#jobs')) $('#jobs').innerHTML = jobRows()
+    if (route === 'jobs') redrawJobs(true)
     if (route === 'review') {
       const job = find('jobs', routeId)
       if (prev?.state !== job?.state) render()
-      else if ($('#waiting') && job) $('#waiting').innerHTML = jobProgress(job)
+      else if ($('#waiting') && job && prev?.progress !== job.progress) {
+        $('#waiting h2').textContent = jobPhase(job)
+        $('#waiting progress').value = job.progress
+      }
     }
   } catch (e) {
-    if (e.status === 401) login()
+    if (cycle === pageCycle && e.status === 401) login()
+  } finally {
+    if (pollingJobs === cycle) pollingJobs = null
   }
 }
 addEventListener('hashchange', render)
@@ -1929,7 +2010,7 @@ document.addEventListener('visibilitychange', () => {
   }
 })
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') $('#feed')?.classList.remove('full')
+  if (e.key === 'Escape') setCameraFull(false)
 })
 addEventListener('online', () => {
   if (!db) boot()

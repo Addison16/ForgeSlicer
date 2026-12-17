@@ -4,9 +4,13 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.3
+## New in ForgeSlice 0.6.4
 
-**Open Manyfold without waiting for another scan.** ForgeSlice saves the first complete list on your server and refreshes it every six hours. Tap **Library → Manyfold → Rescan** to look for changes sooner. Saved and Manyfold now scroll between the header and the bottom bar on phones.
+**The bottom bar stays in place across tabs.** Jobs and the other mobile screens now use the same scrolling layout as Library. Job updates keep your place in the list. The model preview opens on the correct frame in WebKit, and Live exits fullscreen if the feed drops.
+
+## Using the library and slicer
+
+**Open Manyfold without waiting for another scan.** ForgeSlice saves the first complete list on your server and refreshes it every six hours. Tap **Library → Manyfold → Rescan** to look for changes sooner.
 
 **Set infill and supports together.** Tap the percentage beside **Slice plate** to adjust [density, pattern and supports](docs/orca.md#infill-and-supports). Choose **Off** or **On** before selecting Normal or Tree supports.
 
@@ -23,7 +27,7 @@
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.3` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.4` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 

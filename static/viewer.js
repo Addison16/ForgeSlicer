@@ -740,7 +740,9 @@ export function mountModel(container, url, options = {}) {
   note.textContent = 'Loading preview…'
   stageUI.box.append(note)
   const canvas = document.createElement('canvas')
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, preserveDrawingBuffer: false })
+  // This preview renders only on demand. Preserve the last frame so WebKit
+  // composites the model with the current bed on first load and after gestures.
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, preserveDrawingBuffer: true })
   const disableGPU = () => {
     gpu?.dispose()
     gpu = null

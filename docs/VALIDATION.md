@@ -1,4 +1,11 @@
-# ForgeSlice 0.6.3 verification
+# ForgeSlice 0.6.4 verification
+
+- Mobile layout tests cover all five tabs, Settings and job review in Chromium and WebKit. They measure the navigation edge, page height and scroll position with simulated safe areas, viewport resizing and portrait and landscape dimensions. They also check that the slice and review controls stay above the navigation bar.
+- The Jobs test starts with an empty queue. It exercises the first arrival, search, clearing filters, progress updates, inserting and removing a job above the current view and deleting the last job. It verifies the position and keyboard focus of the last visible job.
+- The preview test checks the visible model color at the center of the bed before interaction and after changing color. The Live test disconnects a simulated printer while the camera fills the screen and verifies that navigation is reachable.
+- These browser tests simulate phone viewports. The installed app on physical iOS hardware and a physical printer remain deployment checks.
+
+## ForgeSlice 0.6.3 verification
 
 - Phone tests compare Prepare and Library navigation with simulated 62 px top and 34 px bottom safe areas. They check short, filtered and scrolling lists, Manyfold, viewport changes and desktop navigation. A physical iPhone is outside this test environment.
 - Chromium and WebKit exercise the slider, presets, input limits, pattern changes at 0% and 100%, Tree support settings and the Off switch. The downloaded OrcaSlicer G-code must specify 37% Grid infill, disabled supports and a cleared build-plate-only flag.
