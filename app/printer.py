@@ -32,6 +32,7 @@ class PrinterError(ValueError):
 _OBJECTS = {
     "webhooks": ["state"],
     "print_stats": None,
+    "display_status": ["message"],
     "virtual_sdcard": ["progress", "is_active"],
     "pause_resume": ["is_paused"],
     "idle_timeout": ["state"],
@@ -303,6 +304,7 @@ class Printer:
             "ready": False,
             "state": "offline",
             "message": "",
+            "display": "",
             "filename": "",
             "progress": 0.0,
             "elapsed": 0,
@@ -345,6 +347,7 @@ class Printer:
             return _mapping(objects.get(name))
 
         stats, sd = obj("print_stats"), obj("virtual_sdcard")
+        out["display"] = self._console_text(obj("display_status").get("message"), 240)
         hook = obj("webhooks").get("state")
         state = stats.get("state")
         allowed = ("printing", "paused", "standby", "complete", "cancelled", "error")
@@ -417,6 +420,47 @@ class Printer:
     async def status(self) -> dict:
         async with self._client() as client:
             return await self._status(client, cameras=True)
+
+    def _console_text(self, text, limit):
+        if not isinstance(text, str):
+            return ""
+        key = self.config.get("api_key")
+        if key:
+            text = text.replace(key, "[hidden]")
+        text = re.sub(
+            r"(?i)\b(api[_-]?key|access[_-]?token|password|authorization|token)(\s*[:=]\s*)(?:bearer\s+)?[^\s&]+",
+            r"\1\2[hidden]",
+            text,
+        )
+        text = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1[hidden]@", text)
+        text = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", text)
+        text = "".join(c for c in text if c.isprintable() or c in "\n\t").strip()
+        return text[:limit] + ("…" if len(text) > limit else "")
+
+    async def console(self) -> list[dict]:
+        """Read only Moonraker's bounded command and response history."""
+        async with self._client() as client:
+            result = await self._request(client, "/server/gcode_store", params={"count": 100}, seconds=5)
+        rows = _mapping(result).get("gcode_store")
+        if not isinstance(rows, list):
+            raise PrinterError("This printer did not return a Moonraker console.")
+        entries = []
+        for row in rows[-100:]:
+            item = _mapping(row)
+            stamp = _number(item.get("time"))
+            text = item.get("message")
+            if stamp is None or stamp < 0 or not isinstance(text, str):
+                continue
+            text = self._console_text(text, 1024)
+            if not text:
+                continue
+            kind = "command" if item.get("type") == "command" else "response"
+            if kind == "response" and re.search(
+                r"(?im)^[ \t]*(?://[ \t]*)?(?:!!|(?:error|warning|shutdown|failed)\b)", text
+            ):
+                kind = "alert"
+            entries.append(dict(time=stamp, kind=kind, message=text))
+        return entries
 
     async def upload(self, path: Path, filename: str) -> dict:
         """Upload a local slice using a new unique name, never enqueue or start."""

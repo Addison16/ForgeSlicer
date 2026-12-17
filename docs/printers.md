@@ -36,6 +36,17 @@ The built-in profiles call `START_PRINT EXTRUDER_TEMP=… BED_TEMP=…` and `END
 
 To add printer-specific commands, open **Settings → Printers → Start & end G-code**. See [editing and reviewing SimpleAF templates](orca.md#edit-start-and-end-g-code). Saving changes never runs the commands or edits firmware macros.
 
+## Printer console
+
+Open **Live** and look under the camera. The console follows the selected printer, even if no camera is configured. Tap **Console** to collapse it or the expand icon to search and filter by commands, replies or alerts. Tap the console pause icon or scroll up to hold the view. **Follow** requests the newest entries. Holding the console never pauses the printer.
+
+The **Console** button inside **Start & end G-code** shows the saved printer’s recent messages alongside your edits. Your unsaved text stays in the editor. Neither view sends commands.
+
+- ForgeSlice reads up to 100 recent entries from [Moonraker’s G-code store](https://moonraker.readthedocs.io/en/latest/external_api/server/#request-cached-gcode-responses) every few seconds while the console is visible and following. Times use your phone’s local time. Commands are blue. Common errors and warnings are highlighted. Long messages are shortened to 1,024 characters.
+- The console shows the messages Moonraker has cached. A print from a file can be quiet for long stretches. Check progress, layer and temperatures on **Live**. If the printer reports a [Klipper display message](https://www.klipper3d.org/Status_Reference.html#display_status), it appears above the console.
+- A console outage leaves the camera and printer controls independent. Check the Moonraker address and permissions if it stays offline. Reload the app after changing a printer connection on another device.
+- The console has no permanent log in ForgeSlice. Signed-in users can see printer messages. Keep sensitive values out of macros and check messages before sharing a screenshot.
+
 ## Camera configuration
 
 A typical SimpleAF installation advertises relative webcam paths through Moonraker. With a direct Moonraker address on port 7125, ForgeSlice resolves those paths against the printer's web server on the standard HTTP or HTTPS port. Other ports are preserved. Discovery selects the first compatible enabled camera on the printer host. Manually configure a different host, alternate port or custom path when needed.

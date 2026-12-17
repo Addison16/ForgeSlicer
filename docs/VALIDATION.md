@@ -1,4 +1,9 @@
-# ForgeSlice 0.5.2 verification
+# ForgeSlice 0.5.3 verification
+
+- Chromium and WebKit tests exercise the live console at 320, 390 and 844 pixel widths. They check hold and follow, search, alert filtering, markup shown as text, switching printers, camera independence on console failure and reading messages without discarding G-code edits.
+- The HTTP tests cover sign-in, printer revisions, unchanged history, bounded output, masking the configured printer key and a fixed read-only Moonraker endpoint. The local printer simulator supplies messages for print activity and controls. No physical printer is used.
+
+## ForgeSlice 0.5.2 verification
 
 - An authenticated test saves printer-specific G-code, slices a cube using OrcaSlicer 2.5.4, checks temperatures and adaptive mesh values, verifies the original templates in an exported 3MF and tests a simulated upload. Changing the code leaves the earlier file intact and blocks transfer to a mismatched printer.
 - Mobile tests in Chromium and WebKit cover editing, error handling, reload, cancel, independent resets, reviewing the expanded code, confirmation and re-slicing after a change. The editor fits 320, 390 and 844 pixel viewports.

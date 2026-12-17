@@ -374,7 +374,7 @@ def system_info():
     jobs = records("jobs")
     runtime = plugins.interpreter()
     return {
-        "version": "0.5.2",
+        "version": "0.5.3",
         "orca": info["installed"],
         "desktop": info["studio"],
         "connected": bool(studio.sessions),
@@ -1037,6 +1037,19 @@ async def delete_printer(key: str):
 @app.get("/api/printers/{key}/status")
 async def printer_status(key: str):
     return {**await Printer(item("printers", key)).status(), "monitor": monitor.latest(key)}
+
+
+@app.get("/api/printers/{key}/console")
+async def printer_console(key: str, revision: str, since: str = ""):
+    config = item("printers", key)
+    if config["revision"] != revision:
+        raise HTTPException(409, "Printer settings changed. Reload Live to reconnect.")
+    entries = await Printer(config).console()
+    if item("printers", key)["revision"] != revision:
+        raise HTTPException(409, "Printer settings changed. Reload Live to reconnect.")
+    version = hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:24]
+    # On a quiet printer, send only the version instead of the entire history.
+    return {"version": version, "entries": None if since == version else entries}
 
 
 @app.get("/api/printers/{key}/camera")

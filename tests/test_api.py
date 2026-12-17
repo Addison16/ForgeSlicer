@@ -809,6 +809,26 @@ class Api(unittest.TestCase):
             self.assertEqual(imported["license"], "CC0")
             self.assertEqual(imported["meta"]["dimensions"], [20, 20, 20])
 
+    def test_console_access_and_unchanged_history(self):
+        c = self.connected()
+        p = self.printer(c)
+        route = "/api/printers/" + p["id"] + "/console"
+        params = {"revision": p["revision"]}
+        self.assertEqual(self.client().get(route, params=params).status_code, 401)
+        self.assertEqual(c.post(route, json={}).status_code, 405)
+        self.assertEqual(c.get(route, params={"revision": "stale"}).status_code, 409)
+        self.device.console.assert_not_awaited()
+        self.device.console.return_value = [{"message": "Ready", "kind": "response", "time": 200}]
+        result = c.get(route, params=params)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        data = self.ok(result)
+        self.assertEqual(data["entries"][0]["message"], "Ready")
+        params["since"] = data["version"]
+        self.assertIsNone(self.ok(c.get(route, params=params))["entries"])
+        self.device.console.return_value = []
+        self.assertEqual(self.ok(c.get(route, params=params))["entries"], [])
+        self.device.control.assert_not_awaited()
+
     def test_configuration_camera_and_control(self):
         client = self.connected()
         token = "printer-test-access"

@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -37,6 +38,10 @@ class Machine:
     speed: int = 100
     light: bool = True
     layers: int = 120
+    messages: deque = field(default_factory=lambda: deque(maxlen=100))
+
+    def log(self, message, kind="response"):
+        self.messages.append(dict(time=time.time(), type=kind, message=message))
 
     def tick(self):
         now = time.monotonic()
@@ -46,6 +51,7 @@ class Machine:
             self.advanced += dt * self.speed / 100
             if self.advanced >= self.duration:
                 self.state = "complete"
+                self.log("// Simulated print complete")
         self.last = now
 
     @property
@@ -58,6 +64,7 @@ class Machine:
         pct = min(1, self.advanced / 6) if active else 0
         return {
             "webhooks": {"state": "shutdown" if self.state == "shutdown" else "ready"},
+            "display_status": {"message": "Simulated print in progress" if active else ""},
             "print_stats": {
                 "filename": self.name if self.state != "standby" else "",
                 "state": self.state,
@@ -126,6 +133,13 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     machine = Machine(duration, queue, corrupt)
     app.state.machine = machine
+    machine.log("// Simulator ready")
+
+    @app.get("/server/gcode_store")
+    async def gcode_store(count: int = 100):
+        machine.tick()
+        return {"result": {"gcode_store": list(machine.messages)[-max(1, min(count, 100)) :]}}
+
     cam = SimCamera() if camera else None
 
     @app.get("/")
@@ -237,6 +251,7 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
             raise HTTPException(409)
         machine.elapsed = machine.advanced = 0
         machine.state = "printing"
+        machine.log("// Simulated print started")
         return {"result": "ok"}
 
     @app.post("/printer/print/{action}")
@@ -251,6 +266,7 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
         if (action, machine.state) not in states:
             raise HTTPException(409)
         machine.state = states[action, machine.state]
+        machine.log("// Simulated print " + machine.state)
         return {"result": "ok"}
 
     @app.post("/printer/gcode/script")
@@ -263,12 +279,14 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
             machine.light = match[1] == "1"
         else:
             raise HTTPException(400)
+        machine.log(command, "command")
         return {"result": "ok"}
 
     @app.post("/printer/emergency_stop")
     async def stop():
         machine.tick()
         machine.state = "shutdown"
+        machine.log("!! Simulator shutdown")
         return {"result": "ok"}
 
     return app

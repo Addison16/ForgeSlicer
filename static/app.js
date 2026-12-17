@@ -1,3 +1,4 @@
+import { printerConsole } from './console.js'
 import { printCodeUI } from './print-code.js'
 import { manyfoldBrowser } from './manyfold.js'
 import { catalogConnections } from './connections.js'
@@ -227,6 +228,7 @@ function login() {
     ${formBtn('Sign in', 'arrow-right')}<details><summary>Where is my key?</summary><p>Use your configured ForgeSlice password. On a new installation without a password, look for the first sign-in key in your container log or /data/access-key.</p></details></form>`
 }
 function clean() {
+  consoleView.unmount()
   manyfold.unmount()
   studio.unmount()
   nex.unmount()
@@ -1096,7 +1098,7 @@ function live() {
     title('Live', p ? btn('edit-printer', 'Configure', 'settings-2', 'compact', p.id) : '') +
     (p
       ? `<div class="studio"><div class="stage"><div id="feed" class="feed"></div><div class="headline minor"><h2>${esc(p.name)}</h2>${btn('pick-printer', 'Switch', 'chevron-down', 'link reverse')}</div>
-    <p class="annotation">${machine(p.machine).name} · SimpleAF</p></div>
+    <p class="annotation">${machine(p.machine).name} · SimpleAF</p><div id="display-message"></div><div id="console"></div></div>
     <div id="sensors">${spinner}</div></div>`
       : empty(
           'radio',
@@ -1105,6 +1107,7 @@ function live() {
           btn('add-printer', 'Add printer', 'plus', 'primary'),
         ))
   if (p) {
+    consoleView.mount(p)
     if (status?.id === p.id) drawStatus()
     lastSense = 0
     sense()
@@ -1149,6 +1152,7 @@ function drawStatus() {
   const s = status
   if (!$('#sensors') || !s || s.id !== selected) return
   feed()
+  $('#display-message').textContent = s.display || ''
   const active = ['printing', 'paused'].includes(s.state)
   const temp = (v, target) =>
     v == null ? '–' : Math.round(v) + '°' + (target ? ' / ' + Math.round(target) + '°' : '')
@@ -1198,6 +1202,7 @@ async function sense() {
       if ($('#sensors'))
         $('#sensors').innerHTML = note('Printer status unavailable. Reconnecting…', 'wifi-off', 'warn')
       if ($('#feed')) {
+        $('#display-message').textContent = ''
         $('#feed').dataset.key = ''
         $('#feed').innerHTML = 'Feed disconnected'
       }
@@ -1245,7 +1250,7 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.2 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.3 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
@@ -1287,8 +1292,9 @@ const featured = featuredModels({
   $, api, btn, ib, esc, i, page, navTo, current: () => db, getLS, saveLS, date, thumb,
   openModel: openRemote, nex, toast, report,
 })
+const consoleView = printerConsole({ $, api, btn, ib, i, esc, sheet, report })
 const printCode = printCodeUI({
-  $, api, btn, esc, find, formBtn, group, i, note, sheet, current: () => db,
+  $, api, btn, esc, find, formBtn, group, i, note, sheet, consoleView, current: () => db,
   saved: (updated, visible) => {
     const p = find('printers', updated.id)
     if (p) Object.assign(p, updated)
@@ -1328,6 +1334,7 @@ const actions = {
   ...connections.actions,
   ...manyfold.actions,
   ...printCode.actions,
+  ...consoleView.actions,
   'mf-browse': () => navTo('library/manyfold'),
   ...featured.actions,
   ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast}),
@@ -1718,6 +1725,7 @@ document.addEventListener('change', (e) => {
 })
 async function poll() {
   if (!db || document.hidden) return
+  consoleView.poll()
   if (Date.now() - lastSense > (route === 'live' ? 2100 : 18000)) sense()
   if (route === 'settings' && !modal.open && $('#systems') && Date.now() - (db.lastUpdateCheck || 0) > 15000) {
     const data = db

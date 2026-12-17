@@ -87,7 +87,13 @@ class Mobile(unittest.TestCase):
             # Intercepted catalog fixtures must be isolated from the PWA fetch handler.
             service_workers="block"
             if self._testMethodName.startswith(
-                ("test_partial_search", "test_nexprint", "test_featured", "test_manyfold_library")
+                (
+                    "test_partial_search",
+                    "test_nexprint",
+                    "test_featured",
+                    "test_manyfold_library",
+                    "test_console_live",
+                )
             )
             else "allow",
         )
@@ -567,6 +573,81 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector("#slider", timeout=45000)
         self.assertFalse(self.errors)
 
+    def test_console_live(self):
+        p = self.p
+        port = local_port()
+        sim = self.start(port, "/server/webcams/list", "tools.simulator", "--port", str(port))
+        messages = [dict(time=1710000000 + j, kind="response", message=f"Line {j}") for j in range(18)]
+        messages.extend(
+            [
+                dict(time=1710000021, kind="command", message="M117 Printing"),
+                dict(time=1710000022, kind="alert", message="!! Check <img src=x> sensor"),
+            ]
+        )
+        failing = False
+        original = []
+
+        def history(route):
+            key = urlsplit(route.request.url).path.split("/")[-2]
+            if not original:
+                original.append(key)
+            if key != original[0]:
+                return route.fulfill(
+                    json={
+                        "version": "second",
+                        "entries": [dict(time=1710000000, kind="response", message="Second printer")],
+                    }
+                )
+            if failing:
+                return route.fulfill(status=502, json={"detail": "down"})
+            return route.fulfill(json={"version": str(len(messages)), "entries": messages})
+
+        p.route("**/api/printers/*/console?**", history)
+        self.act("pick-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "First")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector("#camera")
+        p.wait_for_selector("#console-inline .console-entry.alert")
+        self.assertEqual(p.locator("#console-inline img").count(), 0)
+        self.assertIn("<img src=x>", p.inner_text(".console-entry.alert"))
+        self.assertTrue(
+            p.locator(".console-lines").evaluate("(x)=>x.scrollHeight-x.clientHeight-x.scrollTop < 3")
+        )
+        p.locator(".console-lines").evaluate("(x)=>x.scrollTop=0")
+        p.wait_for_selector('.console-state:has-text("Held")')
+        messages.append(dict(time=1710000023, kind="response", message="After hold"))
+        self.act("console-hold")
+        p.wait_for_selector('.console-entry:has-text("After hold")')
+        self.act("console-expand")
+        p.wait_for_selector("#console-expanded")
+        for width in (320, 390, 844):
+            p.set_viewport_size({"width": width, "height": 740})
+            self.assertTrue(p.locator("#sheet").evaluate("(e) => e.scrollWidth <= e.clientWidth"))
+        p.select_option("#console-expanded select", "alert")
+        self.assertEqual(p.locator("#console-expanded .console-entry").count(), 1)
+        p.fill("#console-expanded input", "nonsense")
+        self.assertIn("No matching", p.inner_text("#console-expanded"))
+        self.act("close")
+        self.act("console-toggle")
+        self.assertFalse(p.is_visible("#console-inline .console-lines"))
+        failing = True
+        self.act("console-toggle")
+        p.wait_for_selector("#console-inline .console-error:not(:empty)")
+        self.assertTrue(p.is_visible("#camera"))
+        self.assertTrue(p.is_visible("#sensors .ready"))
+        self.act("pick-printer")
+        self.act("add-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "Second")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector('.console-entry:has-text("Second printer")')
+        self.assertNotIn("After hold", p.inner_text("#console-inline"))
+        p.click('nav a[href="#library"]')
+        p.wait_for_selector("#localQ")
+        self.assertFalse(p.is_visible(".printer-console"))
+        self.assertFalse(self.errors)
+
     def test_phone_print_code(self):
         p = self.p
         port = local_port()
@@ -589,6 +670,10 @@ class Mobile(unittest.TestCase):
         self.assertIn("START_PRINT", before)
         self.assertEqual(p.input_value("#code-after"), "END_PRINT")
         p.fill("#code-after", "M117 Missing shutdown")
+        self.act("editor-console")
+        p.wait_for_selector('#editor-console .console-entry:has-text("Simulator ready")')
+        self.act("editor-console")
+        self.assertEqual(p.input_value("#code-after"), "M117 Missing shutdown")
         p.click("#print-code [type=submit]")
         p.wait_for_selector('#sheet .problem:has-text("END_PRINT")')
         p.fill("#code-before", "M117 Welcome\n" + before)
@@ -667,6 +752,8 @@ class Mobile(unittest.TestCase):
         for box in p.locator("#transfer input").all():
             box.check()
         p.click("#transfer button")
+        p.wait_for_selector('#display-message:has-text("Simulated print in progress")')
+        p.wait_for_selector('#console-inline .console-entry:has-text("Simulated print started")')
         self.act("control", "pause")
         self.act("control", "resume")
         self.act("confirm")

@@ -6,7 +6,11 @@
 
 [Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
 
-## New in ForgeSlice 0.5.2
+## New in ForgeSlice 0.5.3
+
+Open **Live → Console** under the camera to follow printer messages. Expand the console to search recent commands, replies and alerts. Scroll up to hold your place and tap **Follow** to catch up. The same [read-only console](docs/printers.md#printer-console) is available inside the start and end G-code editor.
+
+## ForgeSlice 0.5.2
 
 Choose **Settings → Printers → Start & end G-code** under a saved printer, or tap the same control in **Prepare**. Edit **Before print** and **After print** separately. Review the [SimpleAF requirements](docs/orca.md#edit-start-and-end-g-code), save and re-slice. New slices and editable 3MF exports use the saved settings. Existing jobs keep their original code.
 
@@ -70,7 +74,7 @@ This builds the app and an isolated printer simulator. The first build downloads
 | Prepare | Touch orbit and pinch, preview colors, rotate by axis, scale, fit check, plate selection, copies, automatic placement and orientation. Import [supported OrcaSlicer preset values](docs/orca.md) or save named setups. |
 | Slice | 0.4, 0.6 and 0.8 mm nozzles. PLA, PETG, ABS, ASA and TPU. Layer height, shell, infill, tree or normal supports, adhesion, raft, temperatures, ironing, flow, speed and cost. |
 | Jobs | Background slice queue, cancellation, persistent job history, layer slider, weight, estimated time and cost, G-code downloads and re-slicing. Sending and starting each require a deliberate action. |
-| Live | Local MJPEG or JPEG camera, expanded view, temperatures, layer count, progress, time estimate, light, speed, pause, resume, cancellation and emergency stop. |
+| Live | Printer console, display messages, local MJPEG or JPEG camera, expanded view, temperatures, layer count, progress, time estimate, light, speed, pause, resume, cancellation and emergency stop. |
 | Optional | [Spoolman](docs/spools.md) material selection, supply warnings and manually confirmed usage. [Discord notifications and local Obico alerts](docs/monitor.md). All three default to off. |
 
 ## Boundaries

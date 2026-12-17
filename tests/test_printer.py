@@ -93,6 +93,7 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
         if path == "/printer/objects/query":
             self.assertEqual(req.method, "POST")
             self.assertIn("print_stats", json.loads(req.content)["objects"])
+            self.assertEqual(json.loads(req.content)["objects"]["display_status"], ["message"])
             result = {"status": self.objects}
         elif path == "/server/job_queue/status":
             result = self.queue
@@ -141,6 +142,44 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
             self.build(api_key="a\rb")
         self.assertEqual(validate_config(BASE)["url"], BASE["url"].rstrip("/"))
 
+    async def test_read_only_console(self):
+        rows = [dict(time=1, type="command", message="old") for _ in range(100)]
+        rows += [
+            None,
+            {},
+            dict(time=None, message="bad"),
+            dict(time=2, type="command", message="M117 sliced"),
+            dict(
+                time=2.1,
+                type="response",
+                message="// ok\ntest-key password=secret X-Api-Key: private\nhttp://user:pass@host",
+            ),
+            dict(time=3, type="response", message="\x1b[31m!! stopped\x1b[0m"),
+            dict(time=4, type="response", message="x" * 1500),
+        ]
+        payload = {"gcode_store": rows}
+
+        async def handle(req):
+            self.assertEqual(req.method, "GET")
+            self.assertEqual(req.url.path, "/server/gcode_store")
+            self.assertEqual(req.url.params["count"], "100")
+            self.assertEqual(req.headers["X-Api-Key"], "test-key")
+            return httpx.Response(200, json={"result": payload})
+
+        device = self.build(handle)
+        entries = await device.console()
+        self.assertEqual(len(entries), 97)
+        self.assertEqual(entries[-4], dict(time=2, kind="command", message="M117 sliced"))
+        self.assertEqual(entries[-2], dict(time=3, kind="alert", message="!! stopped"))
+        self.assertEqual(len(entries[-1]["message"]), 1025)
+        for secret in ("test-key", "secret", "private", "user:pass"):
+            self.assertNotIn(secret, str(entries))
+        payload.clear()
+        with self.assertRaises(PrinterError):
+            await device.console()
+        payload.update(gcode_store=[])
+        self.assertEqual(await device.console(), [])
+
     async def test_status_and_progress(self):
         s = await self.printer.status()
         self.assertTrue(s["ready"] and s["online"] and s["camera"])
@@ -157,6 +196,7 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
             "fan": 50,
         }.items():
             self.assertEqual(s[key], value)
+        self.objects["display_status"] = {"message": "M117 test-key heating"}
         self.objects["print_stats"].update(
             state="printing",
             filename=FILE,
@@ -169,6 +209,7 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(s["ready"])
         for key, value in {
             "state": "printing",
+            "display": "M117 [hidden] heating",
             "filename": FILE,
             "progress": 0.25,
             "elapsed": 75,
@@ -431,6 +472,10 @@ class TestSimulator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await device.status())["state"], "complete")
         await device.control("emergency_stop")
         self.assertEqual((await device.status())["state"], "shutdown")
+        history = await device.console()
+        self.assertEqual(history[-1]["kind"], "alert")
+        self.assertIn("M220 S80", [entry["message"] for entry in history])
+        self.assertIn("// Simulated print complete", [entry["message"] for entry in history])
 
 
 if __name__ == "__main__":

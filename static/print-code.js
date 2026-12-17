@@ -1,6 +1,6 @@
 // Only signed-in operators edit printer code. The slice form sends a printer ID and revision.
 export function printCodeUI(ui) {
-  const { $, api, btn, esc, find, formBtn, group, i, note, sheet, current, saved } = ui
+  const { $, api, btn, esc, find, formBtn, group, i, note, sheet, consoleView, current, saved } = ui
 
   function button(p) {
     if (!p) return ''
@@ -26,7 +26,9 @@ export function printCodeUI(ui) {
     sheet(
       'Start & end G-code',
       `<form id="print-code" data-id="${esc(id)}" data-revision="${esc(printer.revision)}">
-      <div class="code-device">${i('printer')}<strong>${esc(printer.name)}</strong></div>
+      <div class="code-device">${i('printer')}<strong class="grow">${esc(printer.name)}</strong>
+        ${btn('editor-console', 'Console', 'messages-square', 'link', id, 'aria-expanded="false" aria-controls="editor-console"')}</div>
+      <div id="editor-console"></div>
       <p>For future slices and exports. Saving won’t run commands.</p>
       ${editor('before', 'Before print', 7)}
       ${editor('after', 'After print', 2)}
@@ -79,6 +81,16 @@ export function printCodeUI(ui) {
     matches,
     actions: {
       'print-code': edit,
+      'editor-console': (id, button) => {
+        const host = $('#editor-console')
+        const show = !host.firstElementChild
+        button.setAttribute('aria-expanded', String(show))
+        if (show) consoleView.mount(find('printers', id), host)
+        else {
+          consoleView.unmount()
+          host.replaceChildren()
+        }
+      },
       'reset-code': (key) => {
         const field = $('#code-' + key)
         field.value = current().default_print_code[key]

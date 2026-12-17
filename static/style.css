@@ -2121,3 +2121,55 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 .code-review pre { font-size: 13px; margin: 8px 0 15px; max-height: 36vh; overflow: auto }
 .code-review pre:last-child { margin-bottom: 0 }
 .code-review strong { font-size: 14px; color: var(--sub) }
+
+/* Read-only Moonraker history, independent of the video and controls */
+#console { margin: 12px 0 16px }
+.printer-console { min-width: 0 }
+#console-inline { border-radius: 16px; overflow: hidden; background: var(--surface); border: 1px solid #ffffff0c }
+.console-bar { display: flex; align-items: center; gap: 4px; padding: 3px 6px 3px 12px; min-height: 50px }
+.console-bar button { min-height: 44px; min-width: 44px; padding: 0 8px; font-size: 14px }
+.console-bar .console-title { padding: 0; gap: 7px; background: transparent; border: none; margin-right: auto }
+.console-title .ic:first-child { color: var(--orange) }
+.console-title .ic:last-child { color: var(--sub) }
+.console-title[aria-expanded=false] .ic:last-child { transform: rotate(-90deg) }
+.console-bar button[hidden], .printer-console.folded > :not(.console-bar) { display: none }
+.console-state { color: var(--sub); font-size: 11px; font-weight: 700 }
+.console-state.online { color: var(--green) }
+.console-state.online::before { content: ''; display: inline-block; width: 6px; height: 6px; background: currentColor; border-radius: 50%; margin-right: 5px; vertical-align: 1px }
+.console-bar [data-action=console-hold]:has(.ic) { color: var(--sub) }
+.console-bar [data-action=console-hold] { color: var(--orange) }
+.console-lines {
+  height: 112px;
+  padding: 9px 12px;
+  overflow-y: auto;
+  background: #0e1013;
+  border-top: 1px solid #ffffff0b;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.console-lines p { font: 500 13px/1.4 Manrope, sans-serif; margin: 5px 0 }
+.console-error:not(:empty) { padding: 6px 12px; color: #ffb879; font-size: 13px; background: #ff91221a }
+.console-entry { display: grid; grid-template-columns: auto 10px minmax(0,1fr); gap: 5px; color: #e1e4e9 }
+.console-entry time { color: #979faa; font-size: 11px; line-height: 1.8 }
+.console-entry b { color: var(--green); text-align: center }
+.console-entry.command, .console-entry.command b { color: #92caff }
+.console-entry.alert, .console-entry.alert b { color: #ff9d91 }
+.console-entry span { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text }
+#console-expanded .console-lines { height: clamp(120px, 49dvh, 640px); border-radius: 12px; font-size: 13px; margin: 8px 0 12px }
+#console-expanded .console-bar { padding: 0; gap: 7px }
+.console-filters { display: grid; grid-template-columns: minmax(0, 1fr) 42%; gap: 6px; margin-bottom: 12px }
+.console-filters select, .console-filters input { padding-inline: 9px; margin: 0 }
+@media (min-width: 900px) { #console-inline .console-lines { height: clamp(110px,20vh,260px);font-size: 13px } }
+@media (max-width: 370px) {
+  .console-bar { gap: 0; padding: 2px 3px 2px 9px }
+  .console-bar .console-title { gap: 4px; font-size: 13px }
+  .console-bar .console-title .ic:first-child { display: none }
+  .console-bar button { padding: 0 6px }
+}
+
+#editor-console:not(:empty) { padding: 10px 0 15px }
+#editor-console .console-lines { height: clamp(100px, 26dvh, 280px) }
+.code-device .link { padding: 0 4px; font-size: 14px; min-height: 40px }
+.code-device .link[aria-expanded=true] { color: var(--green) }
+#display-message:not(:empty) { font-size: 14px; color: var(--green); overflow-wrap: anywhere; margin: 8px 0 0; font-weight: 650 }
