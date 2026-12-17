@@ -2083,3 +2083,41 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
   .mf-summary strong { font-size: 14px }
   .library-tabs button { padding: 0 6px }
 }
+
+/* Per-printer startup and shutdown templates */
+.code-button.listbtn {
+  background: #ffffff03;
+  color: var(--text);
+  font-size: 14px;
+  padding: 13px;
+  border-radius: 12px;
+}
+#config .code-button { margin: 10px 0 14px; background: #ffffff07 }
+.code-button.listbtn small { margin-top: 3px; font-size: 12px }
+.code-device,.code-label { display:flex;align-items:center;gap:10px }
+.code-device { overflow-wrap:anywhere;color:var(--orange) }
+.code-device strong { color:var(--text) }
+.code-label { margin-top: 5px }
+#print-code p { margin: 8px 0; line-height: 1.45 }
+#print-code .note { padding: 12px; margin-top: 10px }
+.code-label .link { min-height: 44px; font-size: 13px }
+.code-label .ic { width: 15px }
+#print-code textarea, .code-review pre {
+  font: 500 16px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  margin: 0;
+  resize: vertical;
+  background: #101215;
+  padding: 12px;
+  border-radius: 12px;
+}
+#print-code textarea:focus { border-color: var(--orange) }
+#print-code button[type=submit] { margin-top: 16px }
+.code-help { margin: 7px 0; font-size: 14px }
+.code-help summary { gap: 6px; padding-inline: 0; font-size: 14px }
+.code-help p { overflow-wrap: anywhere }
+.code-review pre { font-size: 13px; margin: 8px 0 15px; max-height: 36vh; overflow: auto }
+.code-review pre:last-child { margin-bottom: 0 }
+.code-review strong { font-size: 14px; color: var(--sub) }

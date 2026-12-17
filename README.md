@@ -6,7 +6,11 @@
 
 [Updates and plug-ins](docs/updates.md) · [Build plan](docs/PLAN.md) · [Unraid and Docker](docs/docker.md) · [Printer setup](docs/printers.md) · [Nexprint on mobile](docs/nexprint.md) · [Test record](docs/VALIDATION.md)
 
-## New in ForgeSlice 0.5.1
+## New in ForgeSlice 0.5.2
+
+Choose **Settings → Printers → Start & end G-code** under a saved printer, or tap the same control in **Prepare**. Edit **Before print** and **After print** separately. Review the [SimpleAF requirements](docs/orca.md#edit-start-and-end-g-code), save and re-slice. New slices and editable 3MF exports use the saved settings. Existing jobs keep their original code.
+
+## ForgeSlice 0.5.1
 
 Open **Library → Manyfold** to see your [connected collection](docs/sources.md#connecting-your-own-library). You can also tap **Manyfold** in Discover with an empty search box. Browse, sort or search as names load. Tap **Pause**, **Resume** or **Rescan** to control the scan. Choose an STL or 3MF to save it and open Prepare. Your existing files stay under **Library → Saved**.
 

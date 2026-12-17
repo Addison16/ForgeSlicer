@@ -34,6 +34,8 @@ Restart with `--queue` to test a blocked start while another job is waiting. Use
 
 The built-in profiles call `START_PRINT EXTRUDER_TEMP=… BED_TEMP=…` and `END_PRINT`. The printer's installed macros decide probe and startup behavior. Confirm the expected syntax on any customized setup. ForgeSlice relies on the operator's machine selection and physical checks. It cannot identify an installed nozzle, prove a plate is empty or confirm that a particular probe calibration is valid.
 
+To add printer-specific commands, open **Settings → Printers → Start & end G-code**. See [editing and reviewing SimpleAF templates](orca.md#edit-start-and-end-g-code). Saving changes never runs the commands or edits firmware macros.
+
 ## Camera configuration
 
 A typical SimpleAF installation advertises relative webcam paths through Moonraker. With a direct Moonraker address on port 7125, ForgeSlice resolves those paths against the printer's web server on the standard HTTP or HTTPS port. Other ports are preserved. Discovery selects the first compatible enabled camera on the printer host. Manually configure a different host, alternate port or custom path when needed.

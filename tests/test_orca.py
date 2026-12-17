@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from app import orca, updates
+from app import orca, print_code, updates
 
 
 def prism(path, x=10, y=10, z=10):
@@ -40,6 +40,43 @@ class Workdir(unittest.TestCase):
 
 
 class Validation(Workdir):
+    def test_simpleaf_code_contract(self):
+        base = print_code.DEFAULT
+        self.assertIsNone(print_code.normalize(**base))
+        for before in (
+            "",
+            "M117 No start",
+            base["before"].replace("M140 S0", ";M140 S0"),
+            base["before"] + " EXTRUDER_TEMP=250",
+            base["before"] + "\nEND_PRINT",
+            base["before"].replace(print_code.BED, "60"),
+            base["before"] + "\n; LAYER_CHANGE",
+            base["before"] + "\n; {unknown()}",
+            base["before"] + "\nSTART_PRINT",
+            base["before"] + "\nM117 hello\0",
+            base["before"] + "\n" + "M117 hi\n" * 1200,
+        ):
+            with self.subTest(before=before[:64]), self.assertRaises(ValueError):
+                print_code.normalize(before, base["after"])
+        for after in ("", "; END_PRINT", "END_PRINT\nEND_PRINT", "END_PRINT\n; ForgeSlice:after-end"):
+            with self.assertRaises(ValueError):
+                print_code.normalize(base["before"], after)
+        custom = print_code.normalize(base["before"], "END_PRINT\nM117 Done")
+        start, end = print_code.templates(custom, markers=True)
+        head = (
+            "; EXECUTABLE_BLOCK_START\n"
+            + start.replace(print_code.HOTEND, "210").replace(print_code.BED, "60")
+            + "\n"
+        ).encode()
+        tail = ("\n" + end + "\n; EXECUTABLE_BLOCK_END\n").encode()
+        for a, b in (
+            (head, tail.replace(b"Done", b"Changed")),
+            (head.replace(b"210", b"260"), tail),
+            (head, tail[:20]),
+        ):
+            with self.assertRaises(ValueError):
+                print_code.verify_blocks(custom, a, b, "210", "60")
+
     def test_machines(self):
         self.assertEqual(
             {p["id"]: p["width"] for p in orca.machines()}, dict(k1max=300, k1=220, k1c=220, k1se=220)

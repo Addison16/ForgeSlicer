@@ -31,6 +31,7 @@ from . import (
     nexprint,
     orca,
     plugins,
+    print_code,
     sources,
     spools,
     studio,
@@ -346,6 +347,7 @@ def health():
 def state():
     return {
         "machines": orca.machines(),
+        "default_print_code": print_code.DEFAULT,
         "options": orca.options_schema(),
         "profiles": orca.list_profiles(PROFILES),
         "samples": samples,
@@ -372,7 +374,7 @@ def system_info():
     jobs = records("jobs")
     runtime = plugins.interpreter()
     return {
-        "version": "0.5.1",
+        "version": "0.5.2",
         "orca": info["installed"],
         "desktop": info["studio"],
         "connected": bool(studio.sessions),
@@ -856,6 +858,7 @@ class Slice(Input):
     model: str
     machine: str
     printer: str = ""
+    printer_revision: str = ""
     options: dict = {}
     spool: int | None = Field(None, gt=0)
     plate: str = Field("", max_length=80)
@@ -867,7 +870,11 @@ class Slice(Input):
 async def create_job(b: Slice):
     m = item("models", b.model)
     machine_id(b.machine)
-    if b.printer and item("printers", b.printer)["machine"] != b.machine:
+    printer = item("printers", b.printer) if b.printer else {}
+    if printer and (
+        printer["machine"] != b.machine
+        or (b.printer_revision and printer["revision"] != b.printer_revision)
+    ):
         raise ValueError("Printer profile changed. Select the printer again.")
     if any(abs(v) > 360 for v in b.rotate):
         raise ValueError("Rotation must be between -360 and 360 degrees.")
@@ -881,8 +888,9 @@ async def create_job(b: Slice):
     job = put(
         "jobs",
         dict(
-            b.model_dump(),
+            b.model_dump(exclude={"printer_revision"}),
             id=key,
+            print_code=printer.get("print_code"),
             title=m["title"],
             image=m["image"],
             state="queued",
@@ -996,8 +1004,27 @@ async def add_printer(b: Config):
         if b.api_key is None:
             p["api_key"] = old.get("api_key", "") if old.get("url") == b.url else ""
         p = validate_config(p)
+        if old.get("print_code") and old["machine"] == p["machine"] and old["url"] == p["url"]:
+            p["print_code"] = old["print_code"]
         p["revision"] = secrets.token_hex(8)
         return public_printer(put("printers", p))
+
+
+class PrintCode(Input):
+    revision: str
+    before: str = Field(max_length=print_code.LIMIT)
+    after: str = Field(max_length=print_code.LIMIT)
+
+
+@app.put("/api/printers/{key}/gcode")
+async def save_print_code(key: str, b: PrintCode):
+    async with locks["p" + key]:
+        printer = item("printers", key)
+        if b.revision != printer["revision"]:
+            raise ValueError("Printer changed. Refresh and reopen its G-code editor.")
+        printer["print_code"] = print_code.normalize(b.before, b.after)
+        printer["revision"] = secrets.token_hex(8)
+        return public_printer(put("printers", printer))
 
 
 @app.delete("/api/printers/{key}")
@@ -1050,6 +1077,10 @@ async def send(key: str, b: Send):
         config = item("printers", b.printer)
         if config["machine"] != job["machine"] or config["revision"] != b.revision:
             raise ValueError("Printer configuration changed. Reopen this job and check the printer.")
+        if job.get("print_code") != config.get("print_code") or (
+            job.get("print_code") and job.get("printer") != b.printer
+        ):
+            raise ValueError("Start or end G-code differs. Select this printer in Prepare and re-slice.")
         if b.start and not (b.bed_clear and b.profile_checked):
             raise ValueError("Confirm the empty bed, nozzle and filament before printing.")
         for past in job["history"]:

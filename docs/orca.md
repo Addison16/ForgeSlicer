@@ -32,6 +32,17 @@ The [geometry importer](geometry.md) supplies a sanitized STL for each selected 
 
 Before publishing a result, ForgeSlice checks that the actual SimpleAF commands, first-layer temperatures, header, layer statistics and number of requested copies agree. Orca sometimes drops an unprintably small final layer after expanding its layer-count variable. In that case the worker updates the display counter to match the final layer statistics before indexing and hashing the file. It leaves motion commands alone. The worker also checks extrusion coordinates against the configured build volume.
 
+## Edit start and end G-code
+
+1. Open **Settings → Printers** and tap **Start & end G-code** under the intended printer. You can also select a connected printer in **Prepare** and open the same editor below the selector. Offline machine profiles use the built-in defaults.
+2. Edit **Before print** and **After print**. Use one command per line. Long lines wrap on a phone. Keep the two first-layer temperature variables on the same line as `START_PRINT`. The editor checks for `M140 S0` and `M104 S0` before this macro and for a single `END_PRINT` in the other section. ForgeSlice adds layer tracking automatically.
+3. Tap **Save G-code**. This only saves the templates on the ForgeSlice server. They apply to future slices and 3MF exports for that printer. Choose **Reset** beside either section and save to restore its default. Close without saving to discard edits.
+4. Select **Edit & re-slice** for an earlier job. Expand **Custom print G-code** in the new job to inspect the actual commands with temperatures and any adaptive mesh coordinates filled in. Check the downloaded G-code and the macros on your printer before sending it. Keep the printer supervised during the first run.
+
+ForgeSlice accepts plain G-code and calls to your installed macros. Supported template variables are `[nozzle_temperature_initial_layer]`, `[bed_temperature_initial_layer_single]` and the two X/Y components of `{adaptive_bed_mesh_min[0]}` and `{adaptive_bed_mesh_max[0]}` (indices 0 and 1). Check the [SimpleAF slicer guide](https://pellcorp.github.io/creality-wiki/slicer_settings/) and your own probe limits before using adaptive bounds. Each section allows 8 KiB with up to 512 characters per line. Other Orca expressions and reserved slicer markers are rejected. Imported profiles and models cannot set these fields.
+
+The worker captures the printer settings when a job enters the queue and verifies the generated start and end blocks. It cannot check the effect of every command, prove a macro exists or validate your physical setup. Custom jobs can only transfer to the original printer with matching code. After changing the code, re-slice before sending to that printer. Old downloads remain unchanged. Changing the machine type or Moonraker address clears customized code for that connection. All signed-in operators share printer settings. Keep secrets out of G-code and exported projects.
+
 ## Bring over desktop settings
 
 1. In OrcaSlicer, export user presets as JSON or a ZIP preset bundle. In ForgeSlice open **Profiles & saved setups** and tap **Import**.

@@ -22,14 +22,10 @@ import zlib
 from pathlib import Path
 from typing import Callable
 
+from . import print_code
+
 _MATERIALS = json.loads((Path(__file__).resolve().parents[1] / "profiles/materials.json").read_text())
 _FAMILY = {"k1max": "K1 Max", "k1": "K1", "k1c": "K1C", "k1se": "K1 SE"}
-_START = (
-    "M140 S0\nM104 S0\n"
-    "START_PRINT EXTRUDER_TEMP=[nozzle_temperature_initial_layer] "
-    "BED_TEMP=[bed_temperature_initial_layer_single]\n"
-    "SET_PRINT_STATS_INFO TOTAL_LAYER=[total_layer_count]"
-)
 _PROFILE_KEYS = ("machine_profile", "filament_profile", "process_profile")
 
 
@@ -391,7 +387,7 @@ def delete_profile(profile_dir: Path, key: str) -> None:
     (profile_dir / f"{key}.json").unlink(missing_ok=True)
 
 
-def _settings(machine, options, profile_dir):
+def _settings(machine, options, profile_dir, custom=None, *, markers=False):
     printer = next((m for m in machines() if m["id"] == machine), None)
     if not printer:
         raise ValueError("Select a supported SimpleAF machine.")
@@ -413,14 +409,15 @@ def _settings(machine, options, profile_dir):
         raise ValueError("Nozzle size does not match the selected machine preset.")
     nozzle = opt["nozzle"]
     w, d = printer["width"], printer["depth"]
+    start, end = print_code.templates(custom, markers=markers)
     machine_cfg = {
         "printer_model": printer["name"],
         "printer_variant": str(nozzle),
         "printer_structure": "corexy",
         "printable_height": printer["height"],
         "printable_area": ["0x0", f"{w}x0", f"{w}x{d}", f"0x{d}"],
-        "machine_start_gcode": _START,
-        "machine_end_gcode": "END_PRINT",
+        "machine_start_gcode": start,
+        "machine_end_gcode": end,
         "layer_change_gcode": "SET_PRINT_STATS_INFO CURRENT_LAYER={layer_num + 1}",
         "gcode_flavor": "klipper",
         "exclude_object": 1,
@@ -616,7 +613,7 @@ def _run_with_pipe(directory, args, progress, fifo):
             return child.returncode
 
 
-def _verify_gcode(path: Path, copies: int, layers: int, hotend: str, bed: str):
+def _verify_gcode(path: Path, copies: int, layers: int, hotend: str, bed: str, custom=None):
     # Check the actual emitted commands rather than trusting preset names. A
     # cloned model that spills onto another plate must never be sent partially.
     with path.open("rb") as f:
@@ -624,11 +621,11 @@ def _verify_gcode(path: Path, copies: int, layers: int, hotend: str, bed: str):
         f.seek(max(0, path.stat().st_size - 2**20))
         tail = f.read()
     start = f"\nM140 S0\nM104 S0\nSTART_PRINT EXTRUDER_TEMP={hotend} BED_TEMP={bed}\n".encode()
+    blocks = print_code.verify_blocks(custom, head, tail, hotend, bed) if custom else None
     total = re.search(rb"^SET_PRINT_STATS_INFO TOTAL_LAYER=(\d+)$", head, re.M)
     if (
-        start not in head
+        (not blocks and (start not in head or not re.search(rb"^END_PRINT\s*$", tail, re.M)))
         or not total
-        or not re.search(rb"^END_PRINT\s*$", tail, re.M)
         or f"; total layer number: {layers}\n".encode() not in head
     ):
         raise ValueError(
@@ -648,6 +645,7 @@ def _verify_gcode(path: Path, copies: int, layers: int, hotend: str, bed: str):
         raise ValueError(
             "Requested copies did not fit on a single plate. Reduce the quantity or model size."
         )
+    return blocks
 
 
 def _prepare_plate(work, model, opt, settings):
@@ -679,7 +677,7 @@ def _prepare_plate(work, model, opt, settings):
     return args
 
 
-def export_project(model, output, machine, options, profile_dir, progress):
+def export_project(model, output, machine, options, profile_dir, progress, custom=None):
     """Write an editable project with the mobile plate geometry and selected settings."""
     from . import mesh
 
@@ -687,7 +685,7 @@ def export_project(model, output, machine, options, profile_dir, progress):
         raise RuntimeError("OrcaSlicer is unavailable.")
     if model.suffix.lower() != ".stl" or output.suffix.lower() != ".3mf":
         raise ValueError("Expected a prepared STL and a 3MF destination.")
-    opt, settings = _settings(machine, options, profile_dir)
+    opt, settings = _settings(machine, options, profile_dir, custom)
     with tempfile.TemporaryDirectory(prefix=".slice-", dir=output.parent) as tmp:
         work = Path(tmp).resolve()
         args = _prepare_plate(work, model, opt, settings)
@@ -707,8 +705,8 @@ def export_project(model, output, machine, options, profile_dir, progress):
                 raise ValueError("Unexpected toolpaths in an editable project.")
             settings_doc = json.loads(z.read("Metadata/project_settings.config"))
             if (
-                settings_doc.get("machine_start_gcode") != _START
-                or settings_doc.get("machine_end_gcode") != "END_PRINT"
+                settings_doc.get("machine_start_gcode") != settings["machine"]["machine_start_gcode"]
+                or settings_doc.get("machine_end_gcode") != settings["machine"]["machine_end_gcode"]
                 or settings_doc.get("printer_model") != settings["machine"]["printer_model"]
                 or _one(settings_doc.get("filament_type")) != opt["filament"]
             ):
@@ -779,13 +777,14 @@ def slice_model(
     options: dict,
     profile_dir: Path,
     progress: Callable[[int], None],
+    custom=None,
 ) -> dict:
     """Slice one sanitized STL. Publish a verified result atomically on success."""
     if not available():
         raise RuntimeError("OrcaSlicer is unavailable. Check the Docker image or ORCA_BIN.")
     if model.suffix.lower() != ".stl" or output.suffix.lower() != ".gcode":
         raise ValueError("Expected prepared STL input and G-code output.")
-    opt, settings = _settings(machine, options, profile_dir)
+    opt, settings = _settings(machine, options, profile_dir, custom, markers=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".slice-", dir=output.parent) as tmp:
         work = Path(tmp).resolve()
@@ -810,12 +809,13 @@ def slice_model(
             raise ValueError("The plate has no printable material.")
         fil = settings["filament"]
         plate = "hot_plate" if opt["bed_type"] == "High Temp Plate" else "textured_plate"
-        _verify_gcode(
+        blocks = _verify_gcode(
             path,
             opt["copies"],
             layers,
             fil["nozzle_temperature_initial_layer"][0],
             fil[plate + "_temp_initial_layer"][0],
+            custom,
         )
         warnings = [
             str(item.get("message") or item.get("class") or item)
@@ -846,5 +846,7 @@ def slice_model(
             effective=effective,
             cost=round(summary["weight"] * effective["price"] / 1000, 4),
         )
+        if blocks:
+            metrics["print_code"] = blocks
         os.replace(path, output)
         return metrics

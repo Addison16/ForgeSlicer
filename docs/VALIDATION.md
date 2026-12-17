@@ -1,4 +1,10 @@
-# ForgeSlice 0.5.1 verification
+# ForgeSlice 0.5.2 verification
+
+- An authenticated test saves printer-specific G-code, slices a cube using OrcaSlicer 2.5.4, checks temperatures and adaptive mesh values, verifies the original templates in an exported 3MF and tests a simulated upload. Changing the code leaves the earlier file intact and blocks transfer to a mismatched printer.
+- Mobile tests in Chromium and WebKit cover editing, error handling, reload, cancel, independent resets, reviewing the expanded code, confirmation and re-slicing after a change. The editor fits 320, 390 and 844 pixel viewports.
+- Separate checks reject changed Orca output, unsupported expressions, missing SimpleAF macros, stale edits and code supplied through the slice form. These checks do not run commands on physical hardware.
+
+## ForgeSlice 0.5.1 verification
 
 Local Linux checks passed with Chromium and OrcaSlicer 2.5.4 (136 tests and two sample checks). All 14 mobile tests passed in WebKit. Both browsers also passed the expanded Manyfold checks for authenticated covers and Discover search.
 

@@ -19,7 +19,7 @@ from .connections import env as _env
 PAGE = 18
 MAX_FILE = 80 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
-UA = "ForgeSlice/0.5.1 (self-hosted 3D printing)"
+UA = "ForgeSlice/0.5.2 (self-hosted 3D printing)"
 PRINTABLES = "https://api.printables.com/graphql/"
 COMMONS = "https://commons.wikimedia.org/w/api.php"
 THING = "https://api.thingiverse.com"

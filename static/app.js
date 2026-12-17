@@ -1,3 +1,4 @@
+import { printCodeUI } from './print-code.js'
 import { manyfoldBrowser } from './manyfold.js'
 import { catalogConnections } from './connections.js'
 import { featuredModels } from './featured.js'
@@ -682,7 +683,7 @@ function profileUI() {
     })
     .join('')
   return `${db.presets.length ? `<label>Saved setup<select id="preset"><option value="">Choose a setup</option>${db.presets.map((m) => opt(m.id, m.name, '')).join('')}</select></label>` : ''}${profiles}
-    <p>Import supported values from OrcaSlicer presets. SimpleAF controls the start and end macros.</p>
+    <p>Import supported values from OrcaSlicer presets. Edit start and end G-code under the connected printer.</p>
     <div class="row equal">${btn('save-preset', 'Save setup', 'save')}${btn('profile', 'Import', 'upload')}</div>`
 }
 function sliceSettings() {
@@ -692,6 +693,7 @@ function sliceSettings() {
   <label>Printer <select id="machine">
     ${db.printers.length ? `<optgroup label="Connected profiles">${db.printers.map((p) => opt(p.id, p.name + ' · ' + machine(p.machine).name, draft.printer)).join('')}</optgroup>` : ''}
     <optgroup label="Slice without a printer">${db.machines.map((p) => opt(p.id, p.name + ' · SimpleAF', draft.printer ? '' : ma.id)).join('')}</optgroup></select></label>
+    ${printCode.button(find('printers', draft.printer))}
     ${m.meta.plates.length > 1 ? `<label>Project plate<select id="plate">${m.meta.plates.map((p) => opt(p.id, p.name, draft.plate)).join('')}</select></label>` : ''}
     ${db.spoolman ? btn('choose-spool', draft.spool ? 'Spool #' + draft.spool : 'Choose from Spoolman', 'cable', 'wide gap') : ''}
     ${optionsGrid('filament nozzle layer copies supports infill')}
@@ -807,7 +809,8 @@ async function submitSlice(kind = "slice") {
   const { color, ...body } = draft
   const cycle = pageCycle
   const target = db
-  const j = await api('jobs', { ...body, kind })
+  const printer_revision = find('printers', body.printer)?.revision
+  const j = await api('jobs', { ...body, kind, printer_revision })
   if(target!==db)return
   db.jobs = [j,...db.jobs.filter(row=>row.id!==j.id)]
   if(cycle!==pageCycle)return
@@ -882,11 +885,16 @@ function review() {
     return
   }
   if(j.kind==='project'){
-    page.innerHTML=html+plateTools.projectCard(j,del,retry)
+    page.innerHTML=html+plateTools.projectCard(j,del,retry)+printCode.review(j)
     return
   }
   const e = stats.effective
-  const printerList = db.printers.filter((p) => p.machine === j.machine)
+  const matching = db.printers.filter((p) => p.machine === j.machine)
+  // A code change on the selected printer must not silently select a different machine.
+  const assigned = find('printers', j.printer)
+  const changed = assigned && (assigned.machine !== j.machine || !printCode.matches(j, assigned))
+  const printerList = changed ? [] : matching.filter((p) => printCode.matches(j, p))
+  const needsSlice = !printerList.length && (changed || matching.length || j.print_code)
   const target =
     printerList.find((p) => p.id === j.printer) ||
     printerList.find((p) => p.id === selected) ||
@@ -917,13 +925,14 @@ function review() {
       : []),
   ])}
   </section>
+  ${printCode.review(j)}
   ${stats.warnings.map((w) => note(esc(w), 'triangle-alert', 'warn')).join('')}
-  <div class="row equal gap">${retry}<a class="button" href="/api/jobs/${j.id}/download" download>${i('download')} G-code</a>${del}</div>
+  <div class="row equal gap">${needsSlice ? '' : retry}<a class="button" href="/api/jobs/${j.id}/download" download>${i('download')} G-code</a>${del}</div>
   ${btn('estimate','Plate cost & pricing','coins','wide gap',j.id)}
   <div id="spool-info"></div>
   ${j.history.length ? group('Transfer history', j.history.map((h) => pairs([[date(h.at), h.name + ' · ' + h.state]]) + (h.usage ? note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + (h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : '')) : db.spoolman && ['uploaded', 'started'].includes(h.state) ? btn('usage', 'Record usage', 'cable', 'wide', h.request_id) : '')).join(''), 'history', true) : ''}
-  ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : note('Add a matching ' + ma.name + ' to send this file.')}
-  <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
+  ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
+  <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
   </div></div>`
   layerView = mountLayer($('#layer'), ma)
   loadLayer(0)
@@ -975,10 +984,11 @@ function transfer(start) {
     ['Nozzle', a.nozzle + ' mm'],
     ['Time', duration(j.metrics.time_seconds)],
   ])}
+  ${printCode.review(j)}
   <form id="transfer">${
     start
       ? `<label class="tick"><input type="checkbox" required name="bed">The build plate is clear and ready.</label>
-  <label class="tick"><input type="checkbox" required name="checked">I checked the preview, nozzle and loaded filament.</label>`
+  <label class="tick"><input type="checkbox" required name="checked">I checked the preview, nozzle${j.print_code ? ', custom G-code' : ''} and loaded filament.</label>`
       : ''
   }
   ${formBtn(start ? 'Start print' : 'Upload G-code', start ? 'printer' : 'upload')}</form>`,
@@ -1061,6 +1071,7 @@ function printerForm(id = '', mid = '') {
     ${field('Live stream URL', 'camera_url', p.camera_url, 'http://printer/webcam/?action=stream', 'url')}${field('Snapshot URL', 'snapshot_url', p.snapshot_url, 'http://printer/webcam/?action=snapshot', 'url')}`,
       'camera',
     )}
+    ${p.print_code ? note('Changing the machine or server address resets this printer’s custom G-code.') : ''}
     ${formBtn('Save printer', 'printer')}${id ? btn('del-printer', 'Remove printer', 'trash-2', 'wide danger', id) : ''}</form>`,
   )
 }
@@ -1213,11 +1224,11 @@ function settings() {
   page.innerHTML =
     title('Settings', ib('back', 'x', 'Close settings')) +
     `<div class="settingsgrid"><div><div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
-    <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id)).join('') || btn('add-printer', 'Connect a SimpleAF printer', 'printer', 'listbtn')}</section>
+    <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a SimpleAF printer', 'printer', 'listbtn')}</section>
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
     <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}</section>
     <div id="systems">${studio.summary()}</div>
-    <section class="panel pad"><h3>Printer, process & filament profiles</h3><p>Import JSON or a preset bundle from OrcaSlicer. Only supported values are applied. Custom G-code is excluded.</p>${btn('profile', 'Import profiles', 'upload', 'wide')}
+    <section class="panel pad"><h3>Printer, process & filament profiles</h3><p>Import JSON or a preset bundle from OrcaSlicer. Only supported values are applied. Imported scripts are excluded. Edit G-code under Printers.</p>${btn('profile', 'Import profiles', 'upload', 'wide')}
     ${db.profiles.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}<small>${esc(p.type)} · ${p.fields.length} settings</small></span>${ib('del-profile', 'trash-2', 'Delete profile', p.id)}</div>`).join('')}
     ${db.presets.length ? '<h3 class="gap">Saved setups</h3>' : ''}
     ${db.presets.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}</span>${ib('del-preset', 'trash-2', 'Delete setup', p.id)}</div>`).join('')}</section></div>
@@ -1234,7 +1245,7 @@ function settings() {
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
-    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.1 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
+    ${group('About ForgeSlice', `<p>ForgeSlice 0.5.2 · Self-hosted</p><p>Built for the SimpleAF community. Independent of Creality, ELEGOO and OrcaSlicer. Check your printer profile, loaded material and first layer at the machine.</p>${link('https://pellcorp.github.io/creality-wiki/slicer_settings/', 'SimpleAF slicer settings')}`, 'info')}
     ${btn('logout', 'Sign out', 'log-out', 'wide')}</div></div>`
 }
 function confirmDelete(kind, id, noun, more = '') {
@@ -1276,6 +1287,18 @@ const featured = featuredModels({
   $, api, btn, ib, esc, i, page, navTo, current: () => db, getLS, saveLS, date, thumb,
   openModel: openRemote, nex, toast, report,
 })
+const printCode = printCodeUI({
+  $, api, btn, esc, find, formBtn, group, i, note, sheet, current: () => db,
+  saved: (updated, visible) => {
+    const p = find('printers', updated.id)
+    if (p) Object.assign(p, updated)
+    if (!visible) return
+    close()
+    if (route === 'prepare') updateSetup()
+    if (route === 'settings') settings()
+    toast(updated.print_code ? 'G-code saved for new slices' : 'SimpleAF defaults restored')
+  },
+})
 const manyfold = manyfoldBrowser({
   $, api, btn, ib, i, esc, empty, page, current: () => db, note, report, openModel: openRemote,
 })
@@ -1304,6 +1327,7 @@ const connections = catalogConnections({
 const actions = {
   ...connections.actions,
   ...manyfold.actions,
+  ...printCode.actions,
   'mf-browse': () => navTo('library/manyfold'),
   ...featured.actions,
   ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast}),
@@ -1566,6 +1590,9 @@ document.addEventListener('submit', (e) => {
         break
       case 'transfer':
         await answer(form)
+        break
+      case 'print-code':
+        await printCode.submit(form, body)
         break
       case 'printer': {
         if (!body.api_key && !body.clear) delete body.api_key

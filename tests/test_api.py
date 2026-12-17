@@ -870,6 +870,77 @@ class Api(unittest.TestCase):
         self.assertFalse((main.JOBS / job["id"]).exists())
         self.assertEqual(self.ok(client.get("/api/jobs")), [])
 
+    @unittest.skipUnless(orca.available(), "Set ORCA_BIN for the real worker")
+    def test_printer_print_code_snapshot_and_transfer(self):
+        c = self.connected()
+        p = self.printer(c, api_key="hidden-moonraker")
+        printer_id = p["id"]
+        route = "/api/printers/" + printer_id + "/gcode"
+        default = self.ok(c.get("/api/state"))["default_print_code"]
+        source = dict(
+            before="M117 Preparing\r\n"
+            + default["before"]
+            + " MESH_MIN={adaptive_bed_mesh_min[0]},{adaptive_bed_mesh_min[1]} MESH_MAX={adaptive_bed_mesh_max[0]},{adaptive_bed_mesh_max[1]}",
+            after="M117 Finishing\nEND_PRINT\nM117 Done",
+        )
+        body = dict(source, revision=p["revision"])
+        self.assertEqual(self.client().put(route, json=body).status_code, 401)
+        updated = self.ok(c.put(route, json=body))
+        self.assertNotIn("hidden-moonraker", json.dumps(updated))
+        self.assertEqual(c.put(route, json=body).status_code, 400)
+        self.assertNotIn("\r", updated["print_code"]["before"])
+        other = self.printer(c, name="Other", url="http://other.invalid")
+        self.assertFalse(other.get("print_code"))
+        updated = self.printer(c, id=printer_id, name="Workshop")
+        self.assertTrue(updated["has_key"])
+        self.assertEqual(updated["print_code"]["after"], source["after"])
+        model = self.sample(c)
+        args = dict(model=model["id"], machine="k1max", printer=printer_id)
+        for override in (
+            dict(printer_revision="stale"),
+            dict(print_code=source),
+            dict(options={"machine_start_gcode": "EXTERNAL"}),
+        ):
+            self.assertGreaterEqual(c.post("/api/jobs", json={**args, **override}).status_code, 400)
+        job = self.wait_for_worker(c, dict(args, printer_revision=updated["revision"]))
+        result = job["metrics"]["print_code"]
+        self.assertIn("EXTRUDER_TEMP=215 BED_TEMP=60 MESH_MIN=", result["before"])
+        self.assertNotIn("{", result["before"])
+        self.assertEqual(result["after"], source["after"])
+        path = "/api/jobs/" + job["id"]
+        code = c.get(path + "/download").content
+        self.assertIn(result["before"].encode(), code)
+        self.assertIn(result["after"].encode(), code)
+        self.assertIn(b"SET_PRINT_STATS_INFO TOTAL_LAYER=100", code)
+        project = self.wait_for_worker(c, dict(args, kind="project"))
+        with ZipFile(io.BytesIO(c.get("/api/jobs/" + project["id"] + "/project").content)) as z:
+            data = json.loads(z.read("Metadata/project_settings.config"))
+            self.assertIn(updated["print_code"]["before"], data["machine_start_gcode"])
+            self.assertEqual(data["machine_end_gcode"], source["after"])
+            self.assertNotIn("; ForgeSlice:", data["machine_start_gcode"])
+
+        def upload(dest):
+            return c.post(
+                path + "/send",
+                json=dict(
+                    printer=dest["id"], revision=dest["revision"], request_id="a" * 16, start=False
+                ),
+            )
+
+        self.assertEqual(upload(other).status_code, 400)
+        self.device.upload.assert_not_awaited()
+        self.ok(upload(updated))
+        self.device.start.assert_not_awaited()
+        reset = self.ok(c.put(route, json=dict(default, revision=updated["revision"])))
+        self.assertFalse(reset.get("print_code"))
+        self.assertEqual(c.get(path + "/download").content, code)
+        rejected = upload(reset)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("re-slice", rejected.text)
+        self.assertEqual(self.device.upload.await_count, 1)
+        fresh = self.wait_for_worker(c, args)
+        self.assertNotIn(b"M117 Done", c.get("/api/jobs/" + fresh["id"] + "/download").content)
+
     def test_send_confirmations_stale_settings_and_retries(self):
         client = self.connected()
         printer = self.printer(client)

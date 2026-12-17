@@ -37,6 +37,7 @@ def run(job_id):
                 job["options"],
                 PROFILES,
                 lambda p: report(progress=min(94, 12 + int(p * 0.82))),
+                custom=job.get("print_code"),
             )
             report(metrics=metrics)
             return
@@ -47,6 +48,7 @@ def run(job_id):
             job["options"],
             PROFILES,
             lambda p: report(progress=min(94, 12 + int(p * 0.82))),
+            custom=job.get("print_code"),
         )
         report(progress=95)
         metrics["layers"] = mesh.index_gcode(
