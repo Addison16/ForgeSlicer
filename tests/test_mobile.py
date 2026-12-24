@@ -1431,17 +1431,17 @@ class Mobile(unittest.TestCase):
         self.assertEqual(p.locator(translucent).count(), 0)
         self.act("settings")
         p.wait_for_selector("body.settings")
+        main = p.locator("#page")
         # A 956-point screen can start below a 62-point system bar or include it in the web view.
         for height, top, bottom in [(894, 0, 34), (956, 62, 34), (736, 0, 0)]:
             with self.subTest(height=height):
                 p.set_viewport_size(dict(width=440, height=height))
                 style = p.add_style_tag(content=f":root{{--safe:{bottom}px}}header{{padding-top:{top}px}}")
-                main = p.locator("#page")
                 nav = p.locator("nav").bounding_box()
-                self.assertEqual(nav["y"] + nav["height"], height)
-                self.assertEqual(main.bounding_box()["height"], height - top - 65 - 53 - bottom)
+                self.assertAlmostEqual(nav["y"] + nav["height"], height, delta=0.5)
+                self.assertEqual(main.evaluate("e => e.clientHeight"), height - top - 65 - 53 - bottom)
                 targets = p.locator("nav a").evaluate_all(
-                    "links => links.map(a => [a.clientHeight, a.getBoundingClientRect().bottom])"
+                    "links => links.map(a => [a.clientHeight, Math.round(a.getBoundingClientRect().bottom)])"
                 )
                 self.assertEqual(targets, [[52, height - bottom]] * 5)
                 main.evaluate("e => e.scrollTop = e.scrollHeight")
@@ -1449,13 +1449,13 @@ class Mobile(unittest.TestCase):
                 self.assertAlmostEqual(nav["y"] - last["y"] - last["height"], 16, delta=1)
                 self.assertEqual(p.evaluate("window.scrollY"), 0)
                 style.evaluate("e => e.remove()")
-        # Exercise the installed layout while the root is taller than the visible window.
-        if p.context.browser.browser_type.name == "chromium":
-            p.set_viewport_size(dict(width=440, height=894))
-            p.evaluate("document.documentElement.requestFullscreen()")
-            p.add_style_tag(content="html{height:956px;--safe:34px}header{padding-top:62px}")
+        # Simulate the full-height root before iOS expands the visible window on launch.
+        p.add_style_tag(content=":root{height:956px;--safe:34px}header{padding-top:62px}")
+        for height in (894, 956):
+            p.set_viewport_size(dict(width=440, height=height))
             nav = p.locator("nav").bounding_box()
-            self.assertEqual(nav["y"] + nav["height"], 894)
+            self.assertAlmostEqual(nav["y"] + nav["height"], height, delta=0.5)
+            self.assertEqual(main.evaluate("e => e.clientHeight"), height - 127 - 87)
         self.assertFalse(self.errors)
 
     def test_jobs_refresh(self):

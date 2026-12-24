@@ -1,6 +1,6 @@
 # ForgeSlice 0.6.8 verification
 
-- Settings tests cover a 440 × 956 screen with a 62-point top inset, a 440 × 894 window below the system status bar and a screen without a bottom inset. They measure each tab’s tap area and the space after the last setting. Chromium also checks a fullscreen layout while the visible window is shorter than the page.
+- Settings tests cover a 440 × 956 screen with a 62-point top inset, a 440 × 894 window below the system status bar and a screen without a bottom inset. They measure each tab’s tap area and the space after the last setting. Both browsers also check the tabs before and after a shorter window expands to the full screen height.
 - On an iPhone, open the updated app from the Home Screen in portrait. Check that the tabs reach the screen edge and that you can tap **Live** and **Library** after rotating back to portrait. Browser tests simulate the dimensions. They cannot verify how iOS launches an existing Home Screen icon.
 
 ## ForgeSlice 0.6.6 verification

@@ -386,17 +386,14 @@ nav:not(:empty) {
     html {
       height: 100vh;
     }
-    body.app-shell {
-      min-height: 0;
-      max-height: 100dvh;
-    }
   }
   body.app-shell:not(:has(.nex-view)) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;
+    min-height: 0;
     height: 100%;
-    height: max(100%, 100dvh);
+    height: 100dvh;
     overflow: hidden;
   }
   body.app-shell main:not(:has(.nex-view)) {
