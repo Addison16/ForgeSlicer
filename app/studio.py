@@ -5,13 +5,15 @@ import contextlib
 import hashlib
 import os
 import re
+import secrets
 import shutil
 import stat
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
 
 from . import desktop_runtime, nexprint, plugins, store
 
@@ -63,19 +65,32 @@ def check_origin(ws):
         return False
 
 
-async def connect(ws: WebSocket, session, maintenance):
-    def permitted():
-        saved = store.get("sessions", session)
-        return saved and saved["expires"] > time.time() and not maintenance()
+def _permitted(session, maintenance):
+    saved = store.get("sessions", session)
+    return saved and saved["expires"] > time.time() and not maintenance()
 
-    if not check_origin(ws) or not permitted() or not ready() or sessions:
+
+async def _open_display():
+    return await asyncio.wait_for(
+        asyncio.open_unix_connection(desktop_runtime.wire() / "orca.sock"), 5
+    )
+
+
+async def _heartbeat(session, maintenance, active=None):
+    while (active is None or active()) and _permitted(session, maintenance):
+        store.put("updates", dict(id="desktop", until=time.time() + 15))
+        await asyncio.sleep(4)
+
+
+async def connect(ws: WebSocket, session, maintenance):
+    if not check_origin(ws) or not _permitted(session, maintenance) or not ready() or sessions:
         await ws.close(1008)
         return
     sessions.add(ws)
     writer = None
     tasks = []
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(desktop_runtime.wire() / "orca.sock"), 5)
+        reader, writer = await _open_display()
         await ws.accept(subprotocol="binary" if "binary" in ws.scope["subprotocols"] else None)
 
         async def inbound():
@@ -90,12 +105,11 @@ async def connect(ws: WebSocket, session, maintenance):
             while data := await reader.read(65536):
                 await ws.send_bytes(data)
 
-        async def expire():
-            while permitted():
-                store.put("updates", dict(id="desktop", until=time.time() + 15))
-                await asyncio.sleep(4)
-
-        tasks = [asyncio.create_task(fn()) for fn in (inbound, outbound, expire)]
+        tasks = [
+            asyncio.create_task(inbound()),
+            asyncio.create_task(outbound()),
+            asyncio.create_task(_heartbeat(session, maintenance)),
+        ]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     except (OSError, WebSocketDisconnect):
         pass
@@ -109,6 +123,124 @@ async def connect(ws: WebSocket, session, maintenance):
             await ws.close()
         sessions.discard(ws)
         store.remove("updates", "desktop")
+
+
+class _Relay:
+    """One noVNC stream for browsers that cannot upgrade to a WebSocket."""
+
+    def __init__(self, session):
+        self.session = session
+        self.token = secrets.token_urlsafe(24)
+        self.writer = self.monitor = None
+        self.reading = self.writing = False
+        self.seen = time.monotonic()
+
+    def close(self):
+        if self not in sessions:
+            return
+        sessions.remove(self)
+        if self.monitor and self.monitor is not asyncio.current_task():
+            self.monitor.cancel()
+        if self.writer:
+            self.writer.close()
+        store.remove("updates", "desktop")
+
+    async def watch(self, maintenance):
+        try:
+            await _heartbeat(self.session, maintenance, lambda: time.monotonic() - self.seen < 20)
+        finally:
+            self.close()
+
+    async def read(self):
+        if self.reading:
+            raise HTTPException(409, "A desktop read is already in progress.")
+        self.reading = True
+        try:
+            # Finish each response, even on a buffering proxy. A quiet screen is still live.
+            data = await asyncio.wait_for(self.reader.read(256 * 1024), 4)
+            if not data:
+                raise ConnectionError
+            return Response(data, media_type="application/octet-stream")
+        except TimeoutError:
+            return Response(status_code=204)
+        finally:
+            self.reading = False
+
+    async def write(self, data):
+        if not 0 < len(data) <= 65536:
+            raise HTTPException(400, "Invalid desktop input.")
+        if self.writing:
+            raise HTTPException(409, "A desktop write is already in progress.")
+        self.writing = True
+        try:
+            self.writer.write(data)
+            await asyncio.wait_for(self.writer.drain(), 5)
+            return Response(status_code=204)
+        finally:
+            self.writing = False
+
+
+def close_relay():
+    for client in list(sessions):
+        if isinstance(client, _Relay):
+            client.close()
+
+
+async def relay(request, action, session, maintenance):
+    # These POSTs also pass the API's session, Host, size and X-ForgeSlice checks.
+    # Keep the browser's original HTTPS origin when TLS ends at a reverse proxy.
+    origin = request.headers.get("origin", "").lower()
+    host = request.headers.get("host", "").lower()
+    site = request.headers.get("sec-fetch-site")
+    direct = origin == f"{request.url.scheme}://{host}"
+    proxied = site == "same-origin" and origin == f"https://{host}"
+    if not host or site not in (None, "same-origin") or not (direct or proxied):
+        raise HTTPException(403, "Use ForgeSlice from its own address.")
+    if action == "open":
+        if not _permitted(session, maintenance):
+            raise HTTPException(423, "ForgeSlice is updating. Try again shortly.")
+        if sessions:
+            raise HTTPException(409, "Orca is open on another screen. Disconnect there first.")
+        if not ready():
+            raise HTTPException(503, "Orca is not ready. Check the desktop in Settings.")
+        client = _Relay(session)
+        sessions.add(client)  # Reserve the same single screen before yielding to another request.
+        try:
+            client.reader, client.writer = await _open_display()
+            client.monitor = asyncio.create_task(client.watch(maintenance))
+            return {"token": client.token}
+        except OSError:
+            raise HTTPException(503, "Could not reach the Orca desktop.") from None
+        finally:
+            if not client.monitor:
+                client.close()
+
+    # Resolve the controller after receiving the whole input. A slow upload
+    # must not write to a screen that has since closed or changed owners.
+    data = await request.body() if action == "write" else None
+    client = next(iter(sessions), None)
+    if (
+        not isinstance(client, _Relay)
+        or client.session != session
+        or request.headers.get("x-forgeslice-desktop") != client.token
+    ):
+        raise HTTPException(410, "The desktop connection ended.")
+    if action == "close":
+        client.close()
+        return Response(status_code=204)
+    if not _permitted(session, maintenance):
+        client.close()
+        raise HTTPException(423, "ForgeSlice is updating. Try again shortly.")
+    client.seen = time.monotonic()
+    try:
+        response = await client.read() if action == "read" else await client.write(data)
+    except OSError:
+        client.close()
+        raise HTTPException(410, "The desktop connection ended.") from None
+    if client not in sessions or not _permitted(session, maintenance):
+        client.close()
+        raise HTTPException(410, "The desktop connection ended.")
+    return response
 
 
 def export_file(source, filename, plugin=False, expected=None):

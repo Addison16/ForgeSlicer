@@ -1,4 +1,9 @@
-# ForgeSlice 0.6.9 verification
+# ForgeSlice 0.6.10 verification
+
+- The Docker check blocks the desktop WebSocket in a phone-sized WebKit browser and requires the Bambu guide, a live Orca canvas with multiple colors, and release of the single controller on exit. Chromium checks the normal WebSocket path on Compose and standalone installations.
+- API tests cover session ownership, origin checks, a private HTTPS proxy, overlapping controllers, update locks, invalid and expired connections, input size, binary output and cleanup. These tests use disposable accounts and never enter Bambu credentials.
+
+## ForgeSlice 0.6.9 verification
 
 - A disposable read-only container starts with no desktop or shared desktop service. A phone-sized browser requests Bambu setup, confirms the file access warning when needed, receives real Orca pixels, then disconnects. The test ages the readiness marker and checks that the desktop refreshes it. The separate Compose desktop is also exercised.
 - Mobile tests cover automatic startup, the shared access prompt, retry, switching to local discovery, timeout, busy status and reconnect. API tests cover authentication, origin, update locks, duplicate requests, launch failure, cleanup and stale markers. No real Bambu account or printer is used.
