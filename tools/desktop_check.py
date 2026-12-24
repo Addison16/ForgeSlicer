@@ -67,6 +67,24 @@ with sync_playwright() as pw:
     page.set_viewport_size({"width": 844, "height": 390})
     page.click("[data-action=zoom]")
     page.click("[data-action=guide-end]")
+    # Reuse the actual noVNC canvas without sending clicks or credentials to Orca.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("[data-action=studio]")
+    page.click("[data-action=bambu-account]")
+    expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
+    if page.locator('[data-action=bambu-step][data-v=home]').count():
+        page.click('[data-action=bambu-step][data-v=home]')
+    page.wait_for_function("""() => {
+        const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
+        return box.width > innerWidth * 2 && Math.abs(box.left) < 2
+    }""")
+    page.click('[data-action=bambu-step][data-v=login]')
+    page.wait_for_function("""() => {
+        const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
+        return box.left < 0 && Math.abs(box.left + box.width/2 - innerWidth/2) < 2
+    }""")
+    page.click("[data-action=guide-end]")
+    expect(page.locator("#desk-status")).to_have_text("Orca desktop")
     page.click("[data-action=exchange]")
     page.wait_for_selector("[data-action=exchange].wide")
     page.click("[data-action=close]")

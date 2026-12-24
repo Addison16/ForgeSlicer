@@ -428,6 +428,59 @@ class Api(unittest.TestCase):
             self.assertNotEqual(imported["id"], m["id"])
             self.assertEqual(store.records("jobs"), [])
 
+    def test_bambu_setup_hints_are_bounded_and_private(self):
+        from app import desktop_plugins as desk
+
+        config = self.data / ".config/OrcaSlicer"
+        config.mkdir(parents=True)
+        file = config / "OrcaSlicer.conf"
+        snapshot = self.data / desk.SNAPSHOT
+        for flags, step in (
+            ({"cloud_providers": "orca"}, "cloud"),
+            ({"cloud_providers": "orca;bbl"}, "home"),
+            ({"cloud_providers": "orca;bbl", "installed_networking": False}, "network"),
+            ({"stealth_mode": True, "cloud_providers": "bbl"}, "stealth"),
+            ({"hide_login_side_panel": "true"}, "panel"),
+            ({"cloud_providers": "notbbl"}, "cloud"),
+            ({"cloud_providers": []}, None),
+        ):
+            with self.subTest(step=step):
+                raw = json.dumps({
+                    "app": {**flags, "user": "private-email"},
+                    "local_machines": {"secret": {"access_code": "12345678"}},
+                }) + "\n# MD5 checksum unused\n"
+                file.write_text(raw)
+                desk.publish(self.data, self.data, "login")
+                info = desk.inventory(self.data)
+                self.assertEqual(info.get("bambu_hint"), step)
+                self.assertEqual(info["dialog"], "login")
+                self.assertEqual(file.read_text(), raw)
+                for value in ("private-email", "secret", "12345678"):
+                    self.assertNotIn(value, snapshot.read_text())
+        file.write_text('{"app": {}, "firstguide": {"finish": false}}')
+        self.assertEqual(desk.collect(self.data)["bambu_hint"], "wizard")
+        file.rename(config / "private")
+        file.symlink_to(config / "private")
+        self.assertIsNone(desk.collect(self.data)["bambu_hint"])
+        file.unlink()
+        file.write_text('{"app": {"stealth_mode": true}}' + " " * 1048576)
+        self.assertIsNone(desk.collect(self.data)["bambu_hint"])
+        file.write_text("{")
+        self.assertIsNone(desk.collect(self.data)["bambu_hint"])
+        file.unlink()
+        os.mkfifo(file)
+        self.assertIsNone(desk.collect(self.data)["bambu_hint"])
+        snapshot.write_text('{"plugins":[],"dialog":"private-title","bambu_hint":["secret"]}')
+        self.assertEqual(desk.inventory(self.data), {"available": True, "plugins": [], "network_library": False})
+        with patch.object(desk.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"Login\n"
+            self.assertEqual(desk._dialog(), "login")
+            run.return_value.stdout = b"Private window"
+            self.assertIsNone(desk._dialog())
+            run.side_effect = OSError
+            self.assertIsNone(desk._dialog())
+
     def test_plugin_desktop_inventory(self):
         from app import desktop_plugins as desk
         from app import studio

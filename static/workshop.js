@@ -1,4 +1,5 @@
 import { pluginGuide } from './plugin-guide.js'
+import { bambuAccount } from './bambu.js'
 
 // Mobile extension manager, opt-in host updates and a single authenticated desktop.
 export function workshop(ui) {
@@ -27,6 +28,7 @@ export function workshop(ui) {
   } = ui
   let screen,
     timer,
+    keyboard,
     pending,
     projectPath = '',
     cycle = 0
@@ -46,6 +48,7 @@ export function workshop(ui) {
       id,
     )
   const plugins = pluginGuide(ui, menu, hub)
+  const bambu = bambuAccount(ui, focusDesktop)
   function summary() {
     const { updates: u, addons } = current()
     return (
@@ -69,6 +72,8 @@ export function workshop(ui) {
   function unmount() {
     cycle++
     clearInterval(timer)
+    keyboard?.abort()
+    bambu.pause()
     const client = screen
     screen = null
     client?.disconnect()
@@ -268,6 +273,25 @@ export function workshop(ui) {
     const info = await api('updates')
     if (active()) studioHelp(info.studio, key, term)
   }
+  function connect(key, head) {
+    if (key === 'bambu') {
+      plugins.start('')
+      bambu.open()
+      if (screen && $('#desk-status')?.textContent === 'Orca desktop') bambu.mount()
+    } else if (head && (key || !screen)) {
+      bambu.close()
+      plugins.start(key, head.pluginFile, head.makerTerm)
+    }
+    if (!screen) navTo('desktop')
+  }
+  async function openBambu() {
+    const active = captureView()
+    const info = await api('updates')
+    if (!active()) return
+    if (!info.studio) return studioHelp(false, 'bambu', '')
+    close()
+    connect('bambu')
+  }
   function studioHelp(ready, key, term) {
     sheet(
       plugins.title(key),
@@ -398,6 +422,34 @@ export function workshop(ui) {
       if (cp >= 32) screen.sendKey(cp < 256 ? cp : 0x1000000 + cp)
     }
   }
+  function focusDesktop(area = '') {
+    const surface = $('#desk-surface')
+    if (!screen || !surface) return
+    screen.dragViewport = false
+    screen.clipViewport = false
+    screen.scaleViewport = true
+    surface.dataset.focus = area
+    $('[data-action="zoom"]').innerHTML = area ? i('focus') + 'Fit' : i('expand') + 'Zoom'
+  }
+  function fitKeyboard(field) {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const desktop = $('.studio-screen')
+    keyboard = new AbortController()
+    const options = { signal: keyboard.signal }
+    const fit = () => {
+      // iOS can leave the layout viewport behind its keyboard.
+      const typing = field === document.activeElement && viewport.scale === 1 &&
+        viewport.height < window.innerHeight - 80
+      desktop.classList.toggle('typing', typing)
+      desktop.style.height = typing ? viewport.height + 'px' : ''
+      desktop.style.top = typing ? viewport.offsetTop + 'px' : ''
+    }
+    viewport.addEventListener('resize', fit, options)
+    viewport.addEventListener('scroll', fit, options)
+    field.addEventListener('focus', fit, options)
+    field.addEventListener('blur', fit, options)
+  }
   async function desktop() {
     const gen = cycle
     page.innerHTML =
@@ -407,8 +459,8 @@ export function workshop(ui) {
       btn('zoom', 'Zoom', 'expand', 'compact') +
       ib('exchange', 'folder-open', 'Exchange models') +
       ib('studio', 'circle-help', 'Plug-in help') +
-      '</div><div id="desktop-view"></div><div><div id="desk-coach" aria-live="polite"></div><div class="studio-bar">' +
-      '<input type="password" placeholder="Type here" aria-label="Type into Orca" autocomplete="off" id="desk-type" autocapitalize="none" spellcheck="false">' +
+      '</div><div id="desktop-view"><div id="desk-surface"></div></div><div><div id="desk-coach" aria-live="polite"></div><div class="studio-bar">' +
+      '<input type="password" placeholder="Type or paste" aria-label="Type or paste into Orca" autocomplete="off" id="desk-type" autocapitalize="none" autocorrect="off" spellcheck="false" disabled>' +
       btn('desk-key', 'Esc', '', 'compact', '65307') +
       btn('desk-key', 'Tab', '', 'compact', '65289') +
       ib('desk-key', 'arrow-left', 'Backspace', '65288') +
@@ -417,6 +469,9 @@ export function workshop(ui) {
     plugins.coach()
     const disconnected = () => {
       if (gen !== cycle || !$('#desk-status')) return
+      bambu.pause()
+      $('#desk-type').value = ''
+      $('#desk-type').disabled = true
       screen = null
       $('#desk-status').textContent = 'Offline'
       $('#desktop-view').innerHTML =
@@ -429,16 +484,19 @@ export function workshop(ui) {
       if (gen !== cycle) return
       const url = new URL('/api/studio/screen', location.href)
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const rfb = (screen = new RFB($('#desktop-view'), url.href))
+      const rfb = (screen = new RFB($('#desk-surface'), url.href))
       rfb.scaleViewport = true
       rfb.focusOnClick = true
       rfb.addEventListener('connect', () => {
         if (gen !== cycle) return
         $('#desk-status').textContent = 'Orca desktop'
+        $('#desk-type').disabled = false
+        bambu.mount()
         if (projectPath) toast('Choose File → Open, then the folder button → Type project path.')
       })
       rfb.addEventListener('disconnect', disconnected)
       const field = $('#desk-type')
+      fitKeyboard(field)
       field.addEventListener('input', (e) => {
         if (!screen || e.isComposing) return
         if (e.inputType === 'deleteContentBackward') screen.sendKey(65288)
@@ -459,6 +517,7 @@ export function workshop(ui) {
     forget() {
       projectPath = ''
       pending = null
+      bambu.close()
       plugins.start('')
     },
     summary,
@@ -523,12 +582,17 @@ export function workshop(ui) {
         })
       },
       studio: () => showPlugins(),
+      'bambu-account': openBambu,
+      'bambu-step': bambu.show,
       'plugin-help': key => showPlugins(key),
       'plugin-refresh': installed,
       'maker-review': makerReview,
       'confirm-maker': digest => copyPlugin(digest),
       'guide-step': delta => plugins.coach(Number(delta)),
-      'guide-end': () => plugins.start(''),
+      'guide-end': () => {
+        bambu.close()
+        plugins.start('')
+      },
       'guide-key': action => {
         if (!screen || $('#desk-status')?.textContent !== 'Orca desktop') return toast('Connect to Orca first.')
         if (action === 'prefs') shortcut('p')
@@ -537,11 +601,11 @@ export function workshop(ui) {
       },
       'connect-studio': key => {
         const head = $('#sheet[open] .sheethead')
-        if (head && (key || !screen)) plugins.start(key, head.pluginFile, head.makerTerm)
         close()
-        if (!screen) navTo('desktop')
+        connect(key, head)
       },
       'leave-studio': () => {
+        bambu.close()
         plugins.start('')
         navTo('settings')
       },
@@ -549,6 +613,7 @@ export function workshop(ui) {
       'confirm-plugin': () => copyPlugin(),
       'visit-project': (name) => {
         if (!/^ForgeSlice-[0-9a-f]{10}\.3mf$/.test(name)) return
+        bambu.close()
         plugins.start('')
         projectPath = '/exchange/' + name
         close()
@@ -588,6 +653,7 @@ export function workshop(ui) {
       'desk-key': (id) => screen?.sendKey(+id),
       zoom: (_, b) => {
         if (!screen) return
+        if ($('#desk-surface')?.dataset.focus) return focusDesktop()
         const zoom = screen.scaleViewport
         screen.scaleViewport = !zoom
         screen.clipViewport = zoom

@@ -1,136 +1,117 @@
-// Add Bambu Lab printers over the local network. The access code stays on the ForgeSlice server.
-export const isBambu = (p) => p?.machine === 'bambu'
-const codeHelp = 'https://wiki.bambulab.com/en/knowledge-sharing/enable-lan-mode'
-const levels = ['Silent', 'Standard', 'Sport', 'Ludicrous']
+// Keep sign-in in Orca's own window. Only guide the viewport and the next step.
+export function bambuAccount(ui, focus) {
+  const { $, api, btn, ib, report } = ui
+  let active = false, page = '', status = {}, timer, generation = 0
+  const steps = { setup: 'Setup', home: 'Account', login: 'Login', device: 'Printer' }
+  const button = (id, label) => btn('bambu-step', label, '', 'compact', id)
+  const cloudVisible = info => ['home', 'network'].includes(info.bambu_hint)
 
-export function bambuPrinters(ui) {
-  const { $, api, btn, esc, field, find, formBtn, group, i, note, sheet, spinner, control, saved } = ui
-  let found = []
-
-  function manual(open) {
-    return group(
-      'Enter an address instead',
-      `<form id="bambu-host">${field('Printer IP address', 'host', '', '192.168.1.60', 'text', 'inputmode="decimal" autocapitalize="none" autocomplete="off" maxlength="253" required')}
-        <small>Find it in the printer’s network settings.</small>${formBtn('Connect', 'arrow-right')}</form>`,
-      'pencil',
-      open,
-    )
+  function recommended(info) {
+    if (info.dialog === 'login') return 'login'
+    if (info.dialog === 'preferences') return 'setup'
+    if (info.bambu_hint) return cloudVisible(info) ? 'home' : 'setup'
+    return info.network_library ? 'home' : 'setup'
   }
-  function account() {
-    return btn(
-      'plugin-help',
-      `<span class="grow">Sign in to your Bambu account<small>Opens in Orca desktop for cloud printing</small></span>${i('chevron-right')}`,
-      'user-round',
-      'listbtn',
-      'bambu',
-    )
-  }
-  async function search() {
-    sheet(
-      'Add Bambu printer',
-      `<div id="bambu-results" aria-live="polite">${spinner}<p>Looking on your network. This takes a few seconds.</p></div>`,
-    )
-    const results = $('#bambu-results')
-    let networks = [],
-      problem = ''
-    try {
-      const data = await api('printers/bambu/find', {})
-      found = data.printers
-      networks = data.networks
-    } catch (e) {
-      if (e.status === 401) throw e
-      found = []
-      problem = e.message
+  function setup() {
+    switch (status.bambu_hint) {
+      case 'wizard':
+        return 'Finish the Orca setup wizard first. Include your Bambu printer model when choosing printers.'
+      case 'stealth':
+        return 'In Preferences → Online, turn off Stealth mode if you want cloud access. Then enable Bambu Cloud.'
+      case 'panel':
+        return 'In Preferences → Online, clear “Hide login side panel” and enable Bambu Cloud.'
+      case 'network':
+        return 'In Preferences → Online, check “Enable Bambu network plug-in”. Review the download in Orca.'
+      case 'home':
+        return 'Bambu Cloud is enabled. If Login is missing, check “Enable Bambu network plug-in” in Preferences → Online.'
+      default:
+        return 'Open Preferences → Online. Turn on “Enable Bambu Cloud”, close Preferences and tap Account.'
     }
-    if (!results.isConnected) return
-    results.innerHTML =
-      found
-        .map((p, n) =>
-          btn(
-            p.saved ? 'choose-printer' : 'bambu-pick',
-            `<span class="grow">${esc(p.model)}<small>${esc(p.host)} · ${esc(p.serial)}</small></span>${p.saved ? '<span class="pill ready">Added</span>' : i('chevron-right')}`,
-            'printer',
-            'listbtn',
-            p.saved || n,
-          ),
-        )
-        .join('') +
-      (found.length
-        ? ''
-        : note(
-            problem
-              ? esc(problem)
-              : networks.length
-                ? `No Bambu printers answered on ${esc(networks.join(' or '))}. Check that the printer is on, or enter its address.`
-                : 'ForgeSlice can’t tell which network your printer is on. Enter its address below.',
-            'wifi-off',
-          )) +
-      btn('bambu-find', 'Search again', 'refresh-cw', 'wide') +
-      manual(!found.length) +
-      account()
   }
-  function form(p, saved) {
-    sheet(
-      saved ? 'Edit printer' : 'Connect ' + p.model,
-      `<form id="bambu" data-id="${esc(saved ? p.id : '')}">
-      ${saved ? '' : `<p>On the printer’s screen, open the network settings and find the <strong>Access Code</strong>. <a href="${codeHelp}" target="_blank" rel="noopener noreferrer">Bambu’s guide ↗</a></p>`}
-      ${field('Access code', 'code', '', saved ? 'Saved · leave blank to keep' : 'From the printer’s screen', 'text', `autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32" ${saved ? '' : 'required'}`)}
-      ${field('Printer name', 'name', p.name || p.model.replace('Bambu Lab ', ''), 'Workshop P1S', 'text', 'maxlength="60" required')}
-      ${saved ? field('IP address', 'host', p.url, '', 'text', 'autocapitalize="none" maxlength="253" required') : `<input type="hidden" name="host" value="${esc(p.host)}">`}
-      ${
-        p.serial
-          ? `<input type="hidden" name="serial" value="${esc(p.serial)}">`
-          : field('Serial number', 'serial', '', 'Shown in the printer’s device info', 'text', 'autocapitalize="characters" autocomplete="off" maxlength="20" required')
+  function render() {
+    const panel = $('#desk-coach')
+    if (!panel) return
+    let text, controls
+    if (page === 'setup') {
+      text = setup()
+      controls = (status.bambu_hint === 'wizard' || status.dialog === 'preferences' ? '' :
+        btn('guide-key', 'Preferences', 'settings', 'compact', 'prefs')) + button('home', 'Account →')
+    } else if (page === 'home') {
+      text = status.network_library && status.bambu_hint !== 'network'
+        ? 'Tap Home → Bambu Cloud → Login. If you see your name, go to Printer.'
+        : 'Tap Home → Bambu Cloud. Use the install link if shown. Tap Fit for prompts, then Login.'
+      controls = button('setup', 'Setup') + button('login', 'Zoom login') + button('device', 'Printer →')
+    } else if (page === 'login') {
+      text = 'Check for Bambu’s login. Tap a field in Orca, then type or paste below. Complete verification in Orca.'
+      controls = button('home', '← Account') + button('device', 'Choose printer →')
+    } else {
+      text = 'In Prepare, select your Bambu printer profile. Open Device and check the printer name and status. Print from Orca.'
+      controls = button('home', '← Account') + btn('guide-end', 'Done', 'check', 'compact')
+    }
+    panel.innerHTML = `<div class="coach-controls"><span class="grow">Bambu Lab · ${steps[page]}</span>
+      ${ib('plugin-help', 'circle-help', 'Bambu setup help', 'bambu')}
+      ${ib('guide-end', 'x', 'Hide guide')}</div>
+      <div class="coach-text">${text}</div><div class="bambu-controls">${controls}</div>`
+    panel.scrollTop = 0
+  }
+  function show(next) {
+    if (!active || !Object.hasOwn(steps, next)) return
+    page = next
+    render()
+    if (page === 'setup' && status.dialog === 'preferences') focus('preferences')
+    else focus(page === 'home' ? 'account' : page === 'login' ? 'login' : '')
+  }
+  function pause() {
+    clearTimeout(timer)
+    generation++
+  }
+  function mount() {
+    if (!active) return
+    pause()
+    const gen = generation
+    const refresh = async () => {
+      if (gen !== generation) return
+      if (!document.hidden && !$('#sheet[open]')) {
+        let info
+        try {
+          info = await api('studio/plugins')
+        } catch (error) {
+          if (gen !== generation) return
+          if (error.status === 401) return report(error)
+        }
+        if (gen !== generation) return
+        // Older studio containers and unavailable snapshots still get manual controls.
+        const before = status
+        if (info?.available) status = info
+        if (!page || (status.dialog && status.dialog !== before.dialog)) {
+          show(recommended(status))
+        } else if (page === 'setup' && status.dialog !== 'preferences' &&
+            (before.dialog === 'preferences' || (cloudVisible(status) && !cloudVisible(before)))) {
+          show(recommended(status))
+        } else if (page === 'login' && before.dialog === 'login' && !status.dialog) {
+          // A closed dialog might mean Cancel. Never claim that sign-in succeeded.
+          show('home')
+        } else if (before.bambu_hint !== status.bambu_hint || before.dialog !== status.dialog ||
+                   before.network_library !== status.network_library) render()
       }
-      ${
-        saved
-          ? group(
-              'Camera settings',
-              `<p>P1 and A1 cameras work without setup. X1, P2 and H2 cameras use RTSP and need a gateway that provides MJPEG or JPEG.</p>
-              ${field('Live stream URL', 'camera_url', p.camera_url, 'http://gateway/stream.mjpeg', 'url')}${field('Snapshot URL', 'snapshot_url', p.snapshot_url, 'http://gateway/frame.jpeg', 'url')}`,
-              'camera',
-            )
-          : ''
-      }
-      ${formBtn(saved ? 'Save printer' : 'Connect printer', 'printer')}
-      ${saved ? btn('del-printer', 'Remove printer', 'trash-2', 'wide danger', p.id) : ''}</form>`,
-    )
-    if (!saved) $('#bambu [name=code]').focus()
-  }
-  async function lookup(host) {
-    const data = await api('printers/bambu/find', { host })
-    const p = data.printers[0]
-    if (p.saved) throw Error('This printer is already added.')
-    form(p)
-  }
-  async function submit(el, body) {
-    await saved(await api('printers/bambu', { ...body, id: el.dataset.id }))
-  }
-  function speed(status) {
-    sheet(
-      'Print speed',
-      levels
-        .map((name, n) =>
-          btn(
-            'bambu-speed',
-            `<span class="grow">${name}</span>${status.speed_level === n + 1 ? i('check') : ''}`,
-            'gauge',
-            'listbtn',
-            n + 1,
-          ),
-        )
-        .join(''),
-    )
+      if (gen === generation) timer = setTimeout(refresh, 1500)
+    }
+    if (page) show(page)
+    refresh()
   }
   return {
-    edit: (p) => form(find(p.id), true),
-    lookup,
-    submit,
-    speed,
-    actions: {
-      'bambu-find': search,
-      'bambu-pick': (n) => form(found[n]),
-      'bambu-speed': (level) => control('speed', { level: Number(level) }),
+    open() {
+      active = true
+      page = ''
+      status = {}
     },
+    close() {
+      pause()
+      if (active) focus('')
+      active = false
+      page = ''
+      status = {}
+    },
+    pause, mount, show,
   }
 }

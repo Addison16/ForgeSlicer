@@ -1,6 +1,6 @@
 import { makerLink } from './plugin-guide.js'
 import { printerConsole } from './console.js'
-import { bambuPrinters, isBambu } from './bambu.js'
+import { bambuPrinters, isBambu } from './bambu-printer.js'
 import { printCodeUI } from './print-code.js'
 import { manyfoldBrowser } from './manyfold.js'
 import { catalogConnections } from './connections.js'
@@ -1231,6 +1231,10 @@ function choosePrinter(id) {
   }
   sense()
 }
+function bambuButton() {
+  return btn('bambu-account', '<span class="grow">Bambu Lab account<small>Sign in and choose a printer in Orca</small></span>' +
+    i('chevron-right', 16), 'user-round', 'listbtn')
+}
 function pickPrinter() {
   if (!db.printers.length) {
     printerForm()
@@ -1250,7 +1254,7 @@ function pickPrinter() {
       )
       .join('') + btn('bambu-find', 'Add Bambu Lab printer', 'plus', 'wide') +
       btn('add-printer', 'Add SimpleAF printer', 'plus', 'wide') +
-      btn('plugin-help', 'Bambu Lab in Orca', 'monitor', 'wide', 'bambu'),
+      bambuButton(),
   )
 }
 function printerForm(id = '', mid = '') {
@@ -1259,7 +1263,7 @@ function printerForm(id = '', mid = '') {
   sheet(
     id ? 'Edit printer' : 'Add printer',
     (id ? '' : btn('bambu-find', `<span class="grow">Bambu Lab printer<small>Find it on your network</small></span>${i('chevron-right')}`, 'search', 'listbtn') +
-      btn('plugin-help', 'Connect Bambu Lab in Orca', 'monitor', 'listbtn', 'bambu')) +
+      bambuButton()) +
     `<form id="printer" data-id="${id}">
     ${field('Printer name', 'name', p.name || machine(p.machine).name.replace('Creality ', ''), 'Workshop K1 Max', 'text', 'maxlength="60" required')}
     <label>SimpleAF machine<select name="machine">${db.machines.map((m) => opt(m.id, m.name, p.machine)).join('')}</select></label>
@@ -1391,7 +1395,7 @@ function drawStatus() {
       ...(bambuDevice ? [] : [['Elapsed', duration(s.elapsed)], ['In printer queue', s.queue]]),
     ])}
     <div class="row equal gap">${s.light !== null ? btn('light', s.light ? 'Light off' : 'Light on', 'lightbulb') : ''}${controls ? btn('speed', 'Speed', 'gauge') : ''}</div></div>
-    ${bambuDevice ? btn('plugin-help', 'Send prints from Orca', 'monitor', 'wide', 'bambu') : btn('control', 'Emergency stop', 'octagon-alert', 'wide danger', 'emergency_stop')}`
+    ${bambuDevice ? btn('bambu-account', 'Send prints from Orca', 'monitor', 'wide') : btn('control', 'Emergency stop', 'octagon-alert', 'wide danger', 'emergency_stop')}`
         : ''
     }`
 }
@@ -1446,7 +1450,7 @@ function settings() {
   page.innerHTML =
     title('Settings', ib('back', 'x', 'Close settings')) +
     `<div class="settingsgrid"><div>${passwordButton()}<div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
-    <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a printer', 'printer', 'listbtn')}</section>
+    <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a printer', 'printer', 'listbtn')}${bambuButton()}</section>
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
     <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}</section>
     <div id="systems">${studio.summary()}</div>
