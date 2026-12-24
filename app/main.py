@@ -203,6 +203,7 @@ async def lifespan(app):
         task.cancel()
         await asyncio.gather(task, alerts, update_task, refresh_library, return_exceptions=True)
         await bambu.disconnect_all()
+        studio.close_relay()
         await desktop_runtime.shutdown()
 
 
@@ -544,6 +545,11 @@ async def start_desktop(allow_shared: bool = False):
 @app.websocket("/api/studio/screen")
 async def studio_screen(ws: WebSocket):
     await studio.connect(ws, session_id(ws), updates.locked)
+
+
+@app.post("/api/studio/relay/{action}")
+async def studio_relay(request: Request, action: Literal["open", "read", "write", "close"]):
+    return await studio.relay(request, action, session_id(request), updates.locked)
 
 
 @app.get("/api/studio/plugins")

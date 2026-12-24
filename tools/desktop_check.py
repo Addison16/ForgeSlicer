@@ -29,6 +29,38 @@ def expect_pixels(page):
     )
 
 
+def blocked_websocket(browser, password):
+    """Require real noVNC pixels and Bambu guidance with the upgrade blocked."""
+    page = browser.new_page(viewport={"width": 440, "height": 956}, is_mobile=True, has_touch=True)
+    page.add_init_script("localStorage.setItem('forge.featured', 'false')")
+    # Send only the WebSocket to an unhandled path for a real failed handshake.
+    page.add_init_script("""window.WebSocket = class extends WebSocket {
+        constructor(url, protocols) {
+            const target = new URL(url)
+            if (target.pathname === '/api/studio/screen') target.pathname = '/blocked-upgrade'
+            super(target.href, protocols)
+        }
+    }""")
+    url = "http://127.0.0.1:8486"
+    page.goto(url)
+    page.fill("[name=password]", password)
+    page.click("#login [type=submit]")
+    page.click("[data-action=settings]")
+    with page.expect_response("**/api/studio/relay/open") as opened:
+        page.click("[data-action=bambu-account]")
+    assert opened.value.status == 200
+    expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
+    expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
+    expect_pixels(page)
+    assert page.request.get(url + "/api/updates").json()["studio_state"] == "busy"
+    with page.expect_response("**/api/studio/relay/close") as closed:
+        page.click("[data-action=leave-studio]")
+    assert closed.value.status == 204
+    assert page.request.get(url + "/api/updates").json()["studio_state"] == "ready"
+    page.close()
+    print("WebKit opened the Bambu guide and real Orca screen without WebSockets.")
+
+
 def standalone(browser):
     password = secrets.token_urlsafe(24)
     container = subprocess.check_output(
@@ -160,6 +192,9 @@ with sync_playwright() as pw:
     page.wait_for_selector("#systems")
     assert not errors, errors
     page.close()
+    webkit = pw.webkit.launch()
+    blocked_websocket(webkit, password)
+    webkit.close()
     standalone(browser)
     browser.close()
     time.sleep(2)

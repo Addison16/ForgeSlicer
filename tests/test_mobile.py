@@ -748,6 +748,80 @@ class Mobile(unittest.TestCase):
             ),
         )
 
+    def test_plugin_bambu_relay_reconnect(self):
+        p = self.p
+        p.route("**/api/updates", lambda r: r.fulfill(json={"studio": True}))
+        info = {"available": True, "network_library": True, "bambu_hint": "home"}
+        p.route("**/api/studio/plugins", lambda r: r.fulfill(json=info))
+        # noVNC reuses one send buffer, including for pasted text. Simulate a
+        # rejected WebSocket, then lose one write response after connecting.
+        p.route("**/static/novnc/core/rfb.js", lambda r: r.fulfill(
+            content_type="application/javascript",
+            body="""
+              export default class RFB extends EventTarget {
+                constructor(target, transport) {
+                  super()
+                  if (typeof transport === 'string') {
+                    queueMicrotask(() => this.dispatchEvent(new Event('disconnect')))
+                    return
+                  }
+                  this.channel = transport
+                  transport.onopen = () => {}
+                  transport.onmessage = () => this.dispatchEvent(new Event('connect'))
+                  transport.onclose = () => this.dispatchEvent(new Event('disconnect'))
+                  this.bytes = new Uint8Array(1)
+                }
+                sendKey(code) {
+                  this.bytes[0] = code
+                  this.channel.send(this.bytes)
+                  this.bytes[0] = 0
+                }
+                disconnect() { this.channel?.close() }
+              }
+            """,
+        ))
+        p.evaluate("""() => {
+            const original = window.fetch, seen = new Set()
+            window.relayEvents = []
+            window.fetch = async (url, options) => {
+                if (!url.startsWith('/api/studio/relay/')) return original(url, options)
+                const action = url.split('/').pop()
+                const token = options.headers['X-ForgeSlice-Desktop']
+                if (action === 'open') {
+                    relayEvents.push('open')
+                    return Response.json({token: 'screen-' + seen.size})
+                }
+                if (action === 'read') {
+                    if (seen.has(token)) return new Promise((_, reject) =>
+                        options.signal.addEventListener('abort', () => reject(Error('closed'))))
+                    seen.add(token)
+                    return new Response('screen')
+                }
+                if (action === 'write') {
+                    relayEvents.push('write ' + token + ' ' + String.fromCharCode(...options.body))
+                    return new Response(null, {status: 410})
+                }
+                relayEvents.push(action + ' ' + token)
+                return new Response(null, {status: 204})
+            }
+        }""")
+        self.act("settings")
+        self.act("bambu-account")
+        p.wait_for_selector('#desk-coach:has-text("Bambu Cloud → Login")')
+        p.fill("#desk-type", "S7!")
+        p.wait_for_selector(".desk-error:has-text('Lost the connection')")
+        self.assertEqual(p.input_value("#desk-type"), "")
+        self.assertTrue(p.is_disabled("#desk-type"))
+        first = ["open", "write screen-0 S7!", "close screen-0"]
+        self.assertEqual(p.evaluate("relayEvents"), first)
+        self.act("connect-studio")
+        p.wait_for_selector('#desk-status:text-is("Orca desktop")')
+        p.wait_for_selector('#desk-coach:has-text("Bambu Cloud → Login")')
+        self.act("leave-studio")
+        p.wait_for_selector("#systems")
+        self.assertEqual(p.evaluate("relayEvents"), first + ["open", "close screen-1"])
+        self.assertFalse(self.errors)
+
     def test_plugin_bambu_starts_orca(self):
         p = self.p
         self.mock_studio({"available": True, "bambu_hint": "wizard"})

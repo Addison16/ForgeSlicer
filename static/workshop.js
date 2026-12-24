@@ -1,5 +1,6 @@
 import { pluginGuide } from './plugin-guide.js'
 import { bambuAccount } from './bambu.js'
+import { DesktopChannel } from './desktop-channel.js'
 
 // Mobile extension manager, opt-in host updates and a single authenticated desktop.
 export function workshop(ui) {
@@ -29,6 +30,7 @@ export function workshop(ui) {
   let screen,
     timer,
     keyboard,
+    connectTimeout,
     pending,
     projectPath = '',
     cycle = 0
@@ -72,6 +74,7 @@ export function workshop(ui) {
   function unmount() {
     cycle++
     clearInterval(timer)
+    clearTimeout(connectTimeout)
     keyboard?.abort()
     bambu.pause()
     const client = screen
@@ -491,52 +494,93 @@ export function workshop(ui) {
       btn('desk-key', 'Enter', '', 'compact', '65293') +
       '</div></div></div>'
     plugins.coach()
-    const disconnected = () => {
+    const disconnected = (message) => {
       if (gen !== cycle || !$('#desk-status')) return
+      clearTimeout(connectTimeout)
       bambu.pause()
       $('#desk-type').value = ''
       $('#desk-type').disabled = true
       screen = null
       $('#desk-status').textContent = 'Offline'
       $('#desktop-view').innerHTML =
-        '<div class="desk-error"><p>Desktop disconnected. Close other sessions and check the server.</p>' +
+        '<div class="desk-error" role="alert"><p>' + esc(message) + '</p>' +
         btn('connect-studio', 'Reconnect', 'refresh-cw') +
         '</div>'
     }
+    let RFB
     try {
-      const { default: RFB } = await import('./novnc/core/rfb.js')
-      if (gen !== cycle) return
-      const url = new URL('/api/studio/screen', location.href)
-      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const rfb = (screen = new RFB($('#desk-surface'), url.href))
-      rfb.scaleViewport = true
-      rfb.focusOnClick = true
-      rfb.addEventListener('connect', () => {
-        if (gen !== cycle) return
-        $('#desk-status').textContent = 'Orca desktop'
-        $('#desk-type').disabled = false
-        toast('Orca desktop ready')
-        bambu.mount()
-        if (projectPath) toast('Choose File → Open, then the folder button → Type project path.')
-      })
-      rfb.addEventListener('disconnect', disconnected)
-      const field = $('#desk-type')
-      fitKeyboard(field)
-      field.addEventListener('input', (e) => {
-        if (!screen || e.isComposing) return
-        if (e.inputType === 'deleteContentBackward') screen.sendKey(65288)
-        else type(field.value)
-        field.value = ''
-      })
-      field.addEventListener('keydown', (e) => {
-        if (screen && ['Enter', 'Backspace'].includes(e.key)) {
-          e.preventDefault()
-          screen.sendKey(e.key === 'Enter' ? 65293 : 65288)
-        }
-      })
+      RFB = (await import('./novnc/core/rfb.js')).default
     } catch {
-      disconnected()
+      return disconnected('The Orca viewer didn’t load. Reload ForgeSlice and open the desktop again.')
     }
+    if (gen !== cycle) return
+    const url = new URL('/api/studio/screen', location.href)
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    function attempt(channel = null) {
+      let connected = false, rfb
+      const failed = () => {
+        if (gen !== cycle || (rfb && screen !== rfb)) return
+        clearTimeout(connectTimeout)
+        screen = null
+        // Switch transports only before sign-in can begin. Never replay input
+        // or take over an existing connection after an established screen drops.
+        if (!connected && !channel) {
+          $('#desk-status').textContent = 'Trying again…'
+          $('#desktop-view').innerHTML = '<div id="desk-surface"></div>'
+          return attempt(new DesktopChannel())
+        }
+        if (channel?.status === 401) return report({ status: 401 })
+        const reasons = {
+          403: 'Open ForgeSlice at its usual address. The server rejected this desktop connection.',
+          409: 'Orca is open on another screen. Disconnect there, then reconnect here.',
+          423: 'ForgeSlice is updating. Reconnect when the update finishes.',
+          503: 'The Orca desktop isn’t ready. Check Orca desktop in Settings and try again.',
+        }
+        disconnected(reasons[channel?.status] || (connected
+          ? 'Lost the connection to Orca. Reconnect to return to the desktop.'
+          : 'Couldn’t connect to Orca. Check your connection to ForgeSlice and try again.'))
+      }
+      try {
+        rfb = screen = new RFB($('#desk-surface'), channel || url.href)
+        rfb.scaleViewport = true
+        rfb.focusOnClick = true
+        connectTimeout = setTimeout(() => {
+          if (gen !== cycle || screen !== rfb || connected) return
+          rfb.disconnect()
+          failed()
+        }, channel ? 20000 : 8000)
+        rfb.addEventListener('connect', () => {
+          if (gen !== cycle || screen !== rfb) return
+          clearTimeout(connectTimeout)
+          connected = true
+          $('#desk-status').textContent = 'Orca desktop'
+          $('#desk-type').disabled = false
+          toast('Orca desktop ready')
+          bambu.mount()
+          if (projectPath) toast('Choose File → Open, then the folder button → Type project path.')
+        })
+        rfb.addEventListener('disconnect', failed)
+        channel?.start()
+      } catch {
+        channel?.close()
+        failed()
+      }
+    }
+    attempt()
+    const field = $('#desk-type')
+    fitKeyboard(field)
+    field.addEventListener('input', (e) => {
+      if (!screen || e.isComposing) return
+      if (e.inputType === 'deleteContentBackward') screen.sendKey(65288)
+      else type(field.value)
+      field.value = ''
+    })
+    field.addEventListener('keydown', (e) => {
+      if (screen && ['Enter', 'Backspace'].includes(e.key)) {
+        e.preventDefault()
+        screen.sendKey(e.key === 'Enter' ? 65293 : 65288)
+      }
+    })
   }
   return {
     forget() {

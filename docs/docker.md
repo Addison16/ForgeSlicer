@@ -117,7 +117,7 @@ In Safari open the private HTTPS address, sign in, then choose **Share → Add t
 
 ## Recovery and updates
 
-See [OrcaSlicer updates and plug-ins](updates.md) for the bundled desktop, automatic stable checks, Docker rebuilds and rollback. Enable WebSocket support on your private reverse proxy for desktop access.
+See [OrcaSlicer updates and plug-ins](updates.md) for the bundled desktop, automatic stable checks, Docker rebuilds and rollback. Enable WebSocket support on your private reverse proxy for the smoothest desktop experience. If the connection fails to open, ForgeSlice automatically retries through the same web address.
 
 - Use the [workshop password reset](#workshop-password) if you cannot sign in.
 - For a consistent backup, wait for the slice queue to finish, stop ForgeSlice and copy the complete data directory plus the private `.env`. With Compose, `docker compose stop forgeslice`, then `docker compose cp forgeslice:/data/. /path/to/empty/private-backup/` and `docker compose start forgeslice` can copy a named volume. Preserve file ownership and restore with the service stopped. Avoid `down -v`, which removes named volumes.

@@ -16,7 +16,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from zipfile import ZipFile
 
 from fastapi.responses import Response
@@ -433,6 +433,111 @@ class Api(unittest.TestCase):
             marker.unlink()
             marker.symlink_to(snapshot)
             self.assertFalse(main.studio.ready())
+
+    def test_desktop_relay_access_and_cleanup(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        c = self.connected()
+        path = "/api/studio/relay/"
+        reader = AsyncMock(spec=asyncio.StreamReader)
+        writer = MagicMock(spec=asyncio.StreamWriter)
+        self.enterContext(patch.object(main.studio, "ready", return_value=True))
+        display = self.enterContext(patch.object(main.studio, "_open_display", return_value=(reader, writer)))
+        guest = self.client()
+        self.assertEqual(guest.post(path + "open").status_code, 401)
+        for headers in (
+            {"Origin": "https://other.test"},
+            {"Origin": "http://forge.test"},
+            {"Origin": "null"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {"X-ForgeSlice": "0"},
+        ):
+            self.assertEqual(c.post(path + "open", headers=headers).status_code, 403)
+        with patch.object(main.updates, "locked", return_value=True):
+            self.assertEqual(c.post(path + "open").status_code, 423)
+        with patch.object(main.studio, "ready", return_value=False):
+            self.assertEqual(c.post(path + "open").status_code, 503)
+        with patch.object(main.studio, "sessions", {"websocket"}):
+            self.assertEqual(c.post(path + "open").status_code, 409)
+        display.assert_not_awaited()
+
+        opened = c.post(path + "open")
+        self.assertEqual(opened.headers["cache-control"], "no-store")
+        token = self.ok(opened)["token"]
+        headers = {"X-ForgeSlice-Desktop": token}
+        self.assertEqual(self.ok(c.get("/api/updates"))["studio_state"], "busy")
+        self.assertEqual(c.post(path + "open").status_code, 409)
+        with self.assertRaises(WebSocketDisconnect), c.websocket_connect("wss://forge.test/api/studio/screen"):
+            self.fail("A second controller connected")
+        display.assert_awaited_once()
+        self.ok(guest.post("/api/login", json={"password": self.key}))
+        for action in ("read", "write", "close"):
+            self.assertEqual(c.post(path + action).status_code, 410)
+            self.assertEqual(guest.post(path + action, headers=headers).status_code, 410)
+        writer.write.assert_not_called()
+        reader.read.assert_not_awaited()
+        writer.close.assert_not_called()
+        reader.read.side_effect = [b"RFB 003.008\n", TimeoutError]
+        frame = c.post(path + "read", headers=headers)
+        self.assertEqual(frame.content, b"RFB 003.008\n")
+        self.assertEqual(frame.headers["cache-control"], "no-store")
+        self.assertEqual(c.post(path + "read", headers=headers).status_code, 204)
+        self.assertEqual(c.post(path + "write", headers=headers, content=b"").status_code, 400)
+        self.assertEqual(c.post(path + "write", headers=headers, content=b"x" * 65537).status_code, 413)
+        self.assertEqual(c.post(path + "write", headers=headers, content=b"\x00\xff").status_code, 204)
+        writer.write.assert_called_once_with(b"\x00\xff")
+        writer.drain.assert_awaited_once()
+        self.assertEqual(c.post(path + "close", headers=headers).status_code, 204)
+        writer.close.assert_called_once()
+        self.assertFalse(main.studio.sessions)
+        self.assertIsNone(store.get("updates", "desktop"))
+        self.assertEqual(c.post(path + "read", headers=headers).status_code, 410)
+
+    def test_desktop_relay_proxy_and_lost_session(self):
+        path = "/api/studio/relay/"
+        self.enterContext(patch.object(main.studio, "ready", return_value=True))
+        reader = AsyncMock(spec=asyncio.StreamReader)
+        writer = MagicMock(spec=asyncio.StreamWriter)
+        display = self.enterContext(patch.object(main.studio, "_open_display", return_value=(reader, writer)))
+        # Browser connects via HTTPS. The private proxy hands the API an HTTP request.
+        with TestClient(
+            main.app,
+            base_url="http://forge.test",
+            headers={"X-ForgeSlice": "1", "Origin": "https://forge.test"},
+        ) as proxied:
+            self.ok(proxied.post("/api/login", json={"password": self.key}))
+            self.assertEqual(proxied.post(path + "open").status_code, 403)
+            proxied.headers["Sec-Fetch-Site"] = "same-origin"
+            display.side_effect = OSError()
+            self.assertEqual(proxied.post(path + "open").status_code, 503)
+            self.assertFalse(main.studio.sessions)
+            display.side_effect = None
+            token = self.ok(proxied.post(path + "open"))["token"]
+            headers = {"X-ForgeSlice-Desktop": token}
+            reader.read.return_value = b""
+            self.assertEqual(proxied.post(path + "read", headers=headers).status_code, 410)
+            self.assertFalse(main.studio.sessions)
+            other = self.ok(proxied.post(path + "open"))["token"]
+            self.assertNotEqual(other, token)
+            self.assertEqual(proxied.post(path + "close", headers=headers).status_code, 410)
+            with patch.object(main.updates, "locked", return_value=True):
+                result = proxied.post(path + "write", headers={"X-ForgeSlice-Desktop": other}, content=b"x")
+                self.assertEqual(result.status_code, 423)
+            writer.write.assert_not_called()
+            self.assertFalse(main.studio.sessions)
+
+        c = self.connected()
+        self.ok(c.post(path + "open"))
+        abandoned = next(iter(main.studio.sessions))
+        abandoned.seen -= 30
+        c.portal.call(abandoned.watch, main.updates.locked)
+        self.assertFalse(main.studio.sessions)
+        token = self.ok(c.post(path + "open"))["token"]
+        self.ok(c.post("/api/logout"))
+        self.assertEqual(c.post(path + "read", headers={"X-ForgeSlice-Desktop": token}).status_code, 401)
+        client = next(iter(main.studio.sessions))
+        c.portal.call(client.watch, main.updates.locked)
+        self.assertFalse(main.studio.sessions)
 
     def test_desktop_policy_and_exchange(self):
         from starlette.websockets import WebSocketDisconnect
