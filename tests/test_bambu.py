@@ -41,6 +41,8 @@ class Session(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         folder = cls.enterClassContext(tempfile.TemporaryDirectory())
         cls.context = certificate(Path(folder))
+        other = cls.enterClassContext(tempfile.TemporaryDirectory())
+        cls.impostor = certificate(Path(other))  # same serial number, different key
 
     async def device(self, **options):
         self.sim = Simulator(**options)
@@ -76,10 +78,62 @@ class Session(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["state"], "error")
         self.assertIn("0300-8014", status["message"])
 
-    async def test_h2_chamber_reading(self):
-        printer = await self.device()
-        self.sim.report["device"] = {"ctc": {"info": {"temp": (50 << 16) | 38}}}
-        self.assertEqual((await printer.status())["chamber"], 38)
+    async def test_h2c_nozzles_chamber_lights_and_camera(self):
+        await self.device()
+        serial = self.sim.serial = "31B00A000000001"
+        self.sim.report["device"] = {
+            "ctc": {"info": {"temp": (50 << 16) | 38}},
+            "extruder": {"info": [{"id": 0, "temp": 41}, {"id": 1, "temp": (220 << 16) | 219}]},
+        }
+        self.sim.report["lights_report"] = [
+            {"node": "chamber_light", "mode": "on"},
+            {"node": "chamber_light2", "mode": "on"},
+        ]
+        printer = bambu.BambuPrinter({**self.config, "serial": serial})
+        status = await printer.status()
+        self.assertEqual(bambu.model_name(serial), "Bambu Lab H2C")
+        self.assertEqual(status["chamber"], 38)
+        self.assertEqual(
+            status["nozzles"], dict(left=dict(now=219, target=220), right=dict(now=41, target=0))
+        )
+        self.assertFalse(status["camera"])
+        await printer.control("light", {"on": False})
+        nodes = [c["led_node"] for c in self.sim.commands]
+        self.assertEqual(nodes, ["chamber_light", "chamber_light2"])
+        self.assertFalse((await printer.status())["light"])
+        gateway = {**self.config, "serial": serial, "camera_url": "http://gateway/h2c.mjpeg"}
+        self.assertTrue((await bambu.BambuPrinter(gateway).status())["camera"])
+
+    async def test_a1(self):
+        await self.device()
+        serial = self.sim.serial = "03900A000000001"
+        del self.sim.report["chamber_temper"]
+        status = await bambu.BambuPrinter({**self.config, "serial": serial}).status()
+        self.assertEqual(bambu.model_name(serial), "Bambu Lab A1")
+        self.assertEqual((status["camera"], status["nozzles"], status["chamber"]), (True, None, None))
+
+    async def test_camera_certificate_is_pinned(self):
+        await self.device()
+        seen = []
+
+        async def capture(reader, writer):
+            seen.append(await reader.read(80))
+            writer.close()
+
+        server = await asyncio.start_server(capture, "127.0.0.1", 0, ssl=self.impostor)
+        self.addCleanup(server.close)
+        with patch.object(bambu, "CAMERA_PORT", server.sockets[0].getsockname()[1]):
+            with self.assertRaisesRegex(PrinterError, "identity"):
+                await bambu.BambuPrinter(self.config).camera(snapshot=True)
+            await asyncio.sleep(0.1)
+            self.assertEqual(seen, [b""])
+            # A separate camera certificate works once the operator has pinned it.
+            pin = await bambu.camera_identity("127.0.0.1", SERIAL)
+            with self.assertRaisesRegex(PrinterError, "unavailable"):
+                await bambu.BambuPrinter({**self.config, "camera_fingerprint": pin}).camera(
+                    snapshot=True
+                )
+            self.assertEqual(len(seen[-1]), 80)
 
     async def test_controls(self):
         printer = await self.device()
@@ -169,6 +223,7 @@ class Http(unittest.TestCase):
         self.identity = self.enterContext(
             patch.object(bambu, "identify", return_value=(SERIAL, "a" * 64))
         )
+        self.camera = self.enterContext(patch.object(bambu, "camera_identity", return_value="c" * 64))
         self.verify = self.enterContext(patch.object(bambu.BambuPrinter, "verify", return_value=None))
         self.route = "/api/printers/bambu"
         self.body = dict(name="P1S", host="192.168.1.60", code=CODE, serial=SERIAL)
@@ -181,6 +236,7 @@ class Http(unittest.TestCase):
         for text in (str(saved), c.get("/api/state").text):
             self.assertNotIn(CODE, text)
             self.assertNotIn("a" * 64, text)
+            self.assertNotIn("c" * 64, text)
         self.assertIn("already added", c.post(self.route, json=self.body).text)
         found = self.ok(c.post(self.route + "/find", json={"host": "192.168.1.60"}))
         self.assertEqual(found["printers"][0]["saved"], saved["id"])
@@ -189,6 +245,7 @@ class Http(unittest.TestCase):
         moved = self.ok(c.post(self.route, json=edit))
         self.assertEqual(moved["url"], "192.168.1.61")
         self.assertNotEqual(moved["revision"], saved["revision"])
+        self.camera.assert_awaited_once()  # not pinned again without a code
         self.identity.return_value = (SERIAL, "b" * 64)
         self.assertIn("Enter the access code", c.post(self.route, json=edit).text)
         self.identity.return_value = ("01P00A000000002", "b" * 64)

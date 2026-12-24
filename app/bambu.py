@@ -164,6 +164,18 @@ async def identify(host: str) -> tuple[str, str]:
     return _serial(name), digest
 
 
+async def camera_identity(host: str, serial: str) -> str:
+    """Certificate digest of the built-in camera, pinned when the operator enters a code."""
+    if serial[:3] not in _JPEG_MODELS:
+        return ""
+    try:
+        _, writer, _, digest = await _dial(host, CAMERA_PORT)
+    except (OSError, TimeoutError):
+        return ""
+    await _hang_up(writer)
+    return digest
+
+
 def networks(*hosts) -> list[IPv4Network]:
     """At most two private /24 networks, taken from addresses already in use here."""
     found = []
@@ -430,12 +442,31 @@ def _reading(value):
     return _number(value)
 
 
-def _light(report):
-    lights = report.get("lights_report")
-    for light in lights if isinstance(lights, list) else []:
-        if _mapping(light).get("node") == "chamber_light":
-            return light.get("mode") != "off"
-    return None
+def _lights(report) -> dict:
+    """Chamber lights by node. H2 printers can report a second one."""
+    rows = report.get("lights_report")
+    rows = [_mapping(row) for row in rows] if isinstance(rows, list) else []
+    return {
+        row["node"]: row.get("mode") != "off"
+        for row in rows
+        if row.get("node") in ("chamber_light", "chamber_light2")
+    }
+
+
+def _packed(value) -> tuple:
+    """H2 printers pack a reading in the low half and its target in the high half."""
+    return (value & 0xFFFF, value >> 16 & 0xFFFF) if type(value) is int and value >= 0 else (None, None)
+
+
+def _nozzles(report):
+    """Both nozzles on H2C, H2D and X2D. The older fields only follow the active one."""
+    rows = _mapping(_mapping(report.get("device")).get("extruder")).get("info")
+    found = {}
+    for row in rows if isinstance(rows, list) else []:
+        now, target = _packed(_mapping(row).get("temp"))
+        if now is not None and row.get("id") in (0, 1):
+            found[row["id"]] = dict(now=now, target=target)
+    return dict(right=found[0], left=found[1]) if len(found) == 2 else None
 
 
 def locked(report) -> bool:
@@ -473,7 +504,7 @@ class BambuPrinter(Printer):
     async def status(self) -> dict:
         out = self._base_status()
         # Bambu reports no elapsed time. "controls" limits what Live offers.
-        out.update(elapsed=None, controls=False, speed_level=None)
+        out.update(elapsed=None, controls=False, speed_level=None, nozzles=None)
         manual = bool(self.config.get("camera_url") or self.config.get("snapshot_url"))
         try:
             data = await _link(self.config).snapshot()
@@ -497,9 +528,11 @@ class BambuPrinter(Printer):
         remaining = _reading(data.get("mc_remaining_time"))
         name = data.get("subtask_name") or data.get("gcode_file")
         chamber = _reading(data.get("chamber_temper"))
-        packed = _mapping(_mapping(_mapping(data.get("device")).get("ctc")).get("info")).get("temp")
-        if type(packed) is int:
-            chamber = packed & 0xFFFF  # H2 packs the target into the high half
+        packed, _ = _packed(
+            _mapping(_mapping(_mapping(data.get("device")).get("ctc")).get("info")).get("temp")
+        )
+        if packed is not None:
+            chamber = packed
         out.update(
             online=True,
             state=state,
@@ -512,13 +545,14 @@ class BambuPrinter(Printer):
             layers=_reading(data.get("total_layer_num")) if active else None,
             nozzle=_reading(data.get("nozzle_temper")),
             nozzle_target=_reading(data.get("nozzle_target_temper")),
+            nozzles=_nozzles(data),
             bed=_reading(data.get("bed_temper")),
             bed_target=_reading(data.get("bed_target_temper")),
             chamber=None if chamber == 5 else chamber,  # placeholder without a sensor
             speed=round(_reading(data.get("spd_mag")) or 100),
             speed_level=_reading(data.get("spd_lvl")),
             fan=round((_reading(data.get("cooling_fan_speed")) or 0) / 15 * 100),
-            light=_light(data),
+            light=any(_lights(data).values()) if _lights(data) else None,
             camera=manual or self.config["serial"][:3] in _JPEG_MODELS,
         )
         out["snapshot"] = out["camera"]
@@ -546,19 +580,20 @@ class BambuPrinter(Printer):
         async with self._exclusive():
             data = await link.snapshot()
             if action == "light":
-                if _light(data) is None:
+                if not _lights(data):
                     raise PrinterError("This printer does not report a chamber light.")
-                await link.command(
-                    "system",
-                    "ledctrl",
-                    lambda r: _light(r) is on,
-                    led_node="chamber_light",
-                    led_mode="on" if on else "off",
-                    led_on_time=500,
-                    led_off_time=500,
-                    loop_times=1,
-                    interval_time=1000,
-                )
+                for node in _lights(data):
+                    await link.command(
+                        "system",
+                        "ledctrl",
+                        lambda r, node=node: _lights(r).get(node) is on,
+                        led_node=node,
+                        led_mode="on" if on else "off",
+                        led_on_time=500,
+                        led_off_time=500,
+                        loop_times=1,
+                        interval_time=1000,
+                    )
                 return {"ok": True}
             if locked(data):
                 raise PrinterError(_DEVELOPER)
@@ -595,10 +630,13 @@ class BambuPrinter(Printer):
                 yield frame
             return
         try:
-            reader, writer, name, digest = await _dial(self.config["url"], CAMERA_PORT)
+            reader, writer, _, digest = await _dial(self.config["url"], CAMERA_PORT)
             try:
-                if digest != self.config["fingerprint"] and name != self.config["serial"]:
-                    raise PrinterError("Camera identity doesn't match this printer.")
+                # A matching serial number alone proves nothing. Anyone can put it in a certificate.
+                if digest not in (self.config["fingerprint"], self.config.get("camera_fingerprint")):
+                    raise PrinterError(
+                        "Camera identity doesn't match this printer. Edit it and enter the access code again."
+                    )
                 login = struct.pack("<4I", 0x40, 0x3000, 0, 0)
                 login += struct.pack("32s32s", b"bblp", self.config["api_key"].encode())
                 writer.write(login)

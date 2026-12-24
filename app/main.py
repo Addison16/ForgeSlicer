@@ -70,7 +70,7 @@ def item(kind, key):
 
 def public_printer(p):
     return {
-        **{k: v for k, v in p.items() if k not in ("api_key", "fingerprint")},
+        **{k: v for k, v in p.items() if k not in ("api_key", "fingerprint", "camera_fingerprint")},
         "has_key": bool(p.get("api_key")),
     }
 
@@ -1179,6 +1179,9 @@ async def save_bambu(b: BambuConfig):
             if fingerprint != old.get("fingerprint"):
                 raise ValueError("Enter the access code from the printer's screen.")
             code = old["api_key"]
+            camera_pin = old.get("camera_fingerprint", "")
+        else:
+            camera_pin = await bambu.camera_identity(host, serial)
         p = bambu.validate_config(
             dict(
                 id=b.id or secrets.token_hex(10),
@@ -1188,6 +1191,7 @@ async def save_bambu(b: BambuConfig):
                 serial=serial,
                 api_key=code,
                 fingerprint=fingerprint,
+                camera_fingerprint=camera_pin,
                 camera_url=b.camera_url,
                 snapshot_url=b.snapshot_url,
             )

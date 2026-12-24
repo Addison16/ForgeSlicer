@@ -1336,7 +1336,7 @@ function feed(force = false) {
   el.dataset.key = key
   if (!status.camera) {
     setCameraFull(false)
-    el.innerHTML = `<div>${i('video-off', 30)}<p>Camera unavailable</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
+    el.innerHTML = `<div>${i('video-off', 30)}<p>${isBambu(p) && status.online ? 'This model’s camera needs a video gateway' : 'Camera unavailable'}</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
     return
   }
   el.innerHTML = `<img id="camera" alt="Live printer camera"><span class="livepill">${liveStream ? 'LIVE' : 'STILLS'}</span>
@@ -1384,7 +1384,7 @@ function drawStatus() {
     </section>
     ${
       s.online
-        ? `<div class="stats">${stat('thermometer', 'Nozzle', temp(s.nozzle, s.nozzle_target)) + stat('layers', 'Bed', temp(s.bed, s.bed_target)) + stat('box', 'Chamber', temp(s.chamber))}</div>
+        ? `<div class="stats${s.nozzles ? ' dual' : ''}">${(s.nozzles ? ['left', 'right'].map((side) => stat('thermometer', side === 'left' ? 'Left nozzle' : 'Right nozzle', temp(s.nozzles[side].now, s.nozzles[side].target))).join('') : stat('thermometer', 'Nozzle', temp(s.nozzle, s.nozzle_target))) + stat('layers', 'Bed', temp(s.bed, s.bed_target)) + stat('box', 'Chamber', temp(s.chamber))}</div>
     <div class="panel pad">${pairs([
       ['Fan', s.fan + '%'],
       ['Speed', s.speed + '%'],

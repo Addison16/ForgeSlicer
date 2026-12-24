@@ -128,7 +128,9 @@ class Simulator:
             return
         await self.send(writer, {section: {**body, "result": "success", "reason": "success"}})
         if name == "ledctrl":
-            await self.change(lights_report=[{"node": body["led_node"], "mode": body["led_mode"]}])
+            lights = {row["node"]: row["mode"] for row in self.report["lights_report"]}
+            lights[body["led_node"]] = body["led_mode"]
+            await self.change(lights_report=[dict(node=k, mode=v) for k, v in lights.items()])
         elif name == "print_speed":
             level = int(body["param"])
             await self.change(spd_lvl=level, spd_mag=(50, 100, 124, 166)[level - 1])
@@ -169,14 +171,22 @@ class Simulator:
 async def main(args):
     with tempfile.TemporaryDirectory() as folder:
         simulator = Simulator(locked=args.locked)
-        await simulator.start(certificate(Path(folder)))
-        print(f"Simulated P1S on 127.0.0.1 · access code {CODE}", flush=True)
+        if args.h2c:
+            simulator.serial = "31B00A000000001"
+            nozzles = [{"id": 0, "temp": 41}, {"id": 1, "temp": (220 << 16) | 219}]
+            simulator.report["device"] = {
+                "extruder": {"info": nozzles},
+                "ctc": {"info": {"temp": 38}},
+            }
+        await simulator.start(certificate(Path(folder), simulator.serial))
+        print(f"Simulated {'H2C' if args.h2c else 'P1S'} on 127.0.0.1 · access code {CODE}", flush=True)
         await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--locked", action="store_true", help="act like Developer Mode is off")
+    parser.add_argument("--h2c", action="store_true", help="act like an H2C with two nozzles")
     try:
         asyncio.run(main(parser.parse_args()))
     except KeyboardInterrupt:
