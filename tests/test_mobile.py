@@ -1398,8 +1398,8 @@ class Mobile(unittest.TestCase):
             height = p.viewport_size["height"]
             width = p.viewport_size["width"]
             box = nav.bounding_box()
-            self.assertEqual(box, dict(x=0, y=height - 103, width=width, height=103))
-            self.assertEqual(main.bounding_box()["height"], height - 103 - 127)
+            self.assertEqual(box, dict(x=0, y=height - 87, width=width, height=87))
+            self.assertEqual(main.bounding_box()["height"], height - 87 - 127)
             self.assertEqual(main.bounding_box()["y"], 127)
             self.assertEqual(p.evaluate("window.scrollY"), 0)
             self.assertTrue(main.evaluate("e=>e.scrollWidth<=e.clientWidth"))
@@ -1423,6 +1423,39 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector("#jobs")
         p.set_viewport_size({"width": 1024, "height": 800})
         self.assertLess(nav.bounding_box()["y"], 100)
+        self.assertFalse(self.errors)
+
+    def test_home_screen_settings(self):
+        p = self.p
+        translucent = 'meta[name="apple-mobile-web-app-status-bar-style"][content="black-translucent"]'
+        self.assertEqual(p.locator(translucent).count(), 0)
+        self.act("settings")
+        p.wait_for_selector("body.settings")
+        # A 956-point screen can start below a 62-point system bar or include it in the web view.
+        for height, top, bottom in [(894, 0, 34), (956, 62, 34), (736, 0, 0)]:
+            with self.subTest(height=height):
+                p.set_viewport_size(dict(width=440, height=height))
+                style = p.add_style_tag(content=f":root{{--safe:{bottom}px}}header{{padding-top:{top}px}}")
+                main = p.locator("#page")
+                nav = p.locator("nav").bounding_box()
+                self.assertEqual(nav["y"] + nav["height"], height)
+                self.assertEqual(main.bounding_box()["height"], height - top - 65 - 53 - bottom)
+                targets = p.locator("nav a").evaluate_all(
+                    "links => links.map(a => [a.clientHeight, a.getBoundingClientRect().bottom])"
+                )
+                self.assertEqual(targets, [[52, height - bottom]] * 5)
+                main.evaluate("e => e.scrollTop = e.scrollHeight")
+                last = p.locator('[data-action="logout"]').bounding_box()
+                self.assertAlmostEqual(nav["y"] - last["y"] - last["height"], 16, delta=1)
+                self.assertEqual(p.evaluate("window.scrollY"), 0)
+                style.evaluate("e => e.remove()")
+        # Exercise the installed layout while the root is taller than the visible window.
+        if p.context.browser.browser_type.name == "chromium":
+            p.set_viewport_size(dict(width=440, height=894))
+            p.evaluate("document.documentElement.requestFullscreen()")
+            p.add_style_tag(content="html{height:956px;--safe:34px}header{padding-top:62px}")
+            nav = p.locator("nav").bounding_box()
+            self.assertEqual(nav["y"] + nav["height"], 894)
         self.assertFalse(self.errors)
 
     def test_jobs_refresh(self):
@@ -1538,6 +1571,6 @@ class Mobile(unittest.TestCase):
                     p.locator("#page").evaluate(f"e=>e.scrollTop={offset}")
                     actions = p.locator(".actionbar").bounding_box()
                     self.assertEqual(actions["width"], width)
-                    self.assertAlmostEqual(actions["y"] + actions["height"], height - 103, delta=0.5)
+                    self.assertAlmostEqual(actions["y"] + actions["height"], height - 87, delta=0.5)
                     self.assertEqual(p.evaluate("window.scrollY"), 0)
         self.assertFalse(self.errors)

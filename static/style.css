@@ -17,7 +17,7 @@
   --red: #ff847d;
   --gap: clamp(15px, 4.5vw, 24px);
   --safe: env(safe-area-inset-bottom, 0px);
-  --nav: calc(69px + var(--safe));
+  --nav: calc(53px + var(--safe));
   --header: calc(65px + env(safe-area-inset-top, 0px));
   --r: 19px;
   --wide: 1160px;
@@ -380,6 +380,17 @@ nav:not(:empty) {
 /* On phones all normal routes share the same frame, even with zero results.
    The safe area belongs to the navigation row, never to the scrolling content. */
 @media (max-width: 839.98px) {
+  /* Older Home Screen icons can launch one status bar short (WebKit 313800).
+     Request the full screen at the root, but keep tabs reachable while iOS resizes. */
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    html {
+      height: 100vh;
+    }
+    body.app-shell {
+      min-height: 0;
+      max-height: 100dvh;
+    }
+  }
   body.app-shell:not(:has(.nex-view)) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -391,7 +402,7 @@ nav:not(:empty) {
   body.app-shell main:not(:has(.nex-view)) {
     min-height: 0;
     margin-block: 0;
-    padding-bottom: 36px;
+    padding-bottom: 16px;
     overflow-y: auto;
     overscroll-behavior-y: contain;
     scroll-padding-block: 12px;
@@ -426,7 +437,7 @@ nav a {
   align-items: center;
   justify-content: center;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
   flex: 1;
   max-width: 125px;
 }
@@ -450,7 +461,7 @@ nav a[aria-current]::before {
 }
 #qbadge:not(:empty) {
   position: absolute;
-  top: 6px;
+  top: 3px;
   left: calc(50% + 5px);
   border: 2px solid #16181b;
   background: var(--orange);
