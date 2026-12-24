@@ -55,7 +55,7 @@ export function operations(ui) {
   async function probe() {
     const output = $('#probe-results'),
       sheetHead = $('#sheet .sheethead')
-    output.textContent = 'Reading Moonraker status…'
+    output.textContent = 'Reading printer status…'
     const rows = await api('system/printers', {})
     if (!output.isConnected) return
     sheetHead.report.status = rows.map(({ state, ready, queue }) => ({ state, ready, queue }))

@@ -1,0 +1,224 @@
+"""Bambu LAN client against a loopback TLS simulator. No printer or Bambu service is contacted."""
+
+import asyncio
+import tempfile
+import unittest
+from ipaddress import IPv4Network
+from pathlib import Path
+from unittest.mock import patch
+
+from app import bambu
+from app.printer import PrinterError
+from tests import test_api
+from tools.bambu_simulator import CODE, SERIAL, Simulator, certificate
+
+
+class Rules(unittest.TestCase):
+    def test_search_stays_on_private_networks(self):
+        hosts = ("forge.example", "8.8.8.8", "127.0.0.1", "192.168.1.50", "192.168.1.9", "10.0.4.2")
+        self.assertEqual(
+            bambu.networks(*hosts, "172.16.0.1"),
+            [IPv4Network("192.168.1.0/24"), IPv4Network("10.0.4.0/24")],
+        )
+
+    def test_address_rejects_urls_and_unsafe_hosts(self):
+        self.assertEqual(bambu.address(" 192.168.1.60 "), "192.168.1.60")
+        for value in ("http://a", "a:80", "a/b", "user@a", "", "169.254.1.1", "0.0.0.0", None):
+            with self.subTest(value), self.assertRaises(PrinterError):
+                bambu.address(value)
+
+    def test_malformed_certificate(self):
+        for value in (b"", b"\x30", b"\x30\x84\xff\xff\xff\xff", bytes(80), b"\x30\x80" * 9):
+            self.assertEqual(bambu.common_name(value), "")
+
+    def test_merge_keeps_unreported_values(self):
+        old = {"a": {"x": 1, "y": 2}, "b": [1]}
+        self.assertEqual(bambu._merge(old, {"a": {"y": 3}, "b": []}), {"a": {"x": 1, "y": 3}, "b": []})
+
+
+class Session(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = cls.enterClassContext(tempfile.TemporaryDirectory())
+        cls.context = certificate(Path(folder))
+
+    async def device(self, **options):
+        self.sim = Simulator(**options)
+        mqtt, camera = await self.sim.start(self.context, ports=(0, 0))
+        self.addAsyncCleanup(self.sim.stop)
+        self.addAsyncCleanup(bambu.disconnect_all)
+        self.enterContext(patch.multiple(bambu, MQTT_PORT=mqtt, CAMERA_PORT=camera))
+        serial, digest = await bambu.identify("127.0.0.1")
+        self.assertEqual(serial, SERIAL)
+        self.config = dict(
+            id="p", name="P1S", url="127.0.0.1", serial=serial, api_key=CODE, fingerprint=digest
+        )
+        return bambu.BambuPrinter(self.config)
+
+    async def test_status_shares_one_session_and_merges_changes(self):
+        printer = await self.device()
+        rows = await asyncio.gather(*(printer.status() for _ in range(5)))
+        status = rows[0]
+        self.assertEqual(self.sim.logins, [("bblp", CODE)])
+        expected = dict(
+            online=True, state="printing", ready=False, controls=True, progress=0.42, eta=3900,
+            layer=50, layers=120, nozzle=219.8, bed=60, chamber=None, fan=100, light=True, camera=True,
+            filename="Simulated part",
+        )  # fmt: skip
+        self.assertEqual({k: status[k] for k in expected}, expected)
+        await self.sim.change(gcode_state="FINISH")
+        await asyncio.sleep(0.1)
+        status = await printer.status()
+        self.assertEqual((status["state"], status["ready"], status["bed"]), ("complete", True, 60))
+        await self.sim.change(gcode_state="FAILED", print_error=0x03008014)
+        await asyncio.sleep(0.1)
+        status = await printer.status()
+        self.assertEqual(status["state"], "error")
+        self.assertIn("0300-8014", status["message"])
+
+    async def test_h2_chamber_reading(self):
+        printer = await self.device()
+        self.sim.report["device"] = {"ctc": {"info": {"temp": (50 << 16) | 38}}}
+        self.assertEqual((await printer.status())["chamber"], 38)
+
+    async def test_controls(self):
+        printer = await self.device()
+        await printer.control("light", {"on": False})
+        await printer.control("speed", {"level": 3})
+        await printer.control("pause")
+        with self.assertRaisesRegex(PrinterError, "unavailable"):
+            await printer.control("pause")
+        await printer.control("resume")
+        await printer.control("cancel")
+        names = [c["command"] for c in self.sim.commands]
+        self.assertEqual(names, ["ledctrl", "print_speed", "pause", "resume", "stop"])
+        self.assertEqual((await printer.status())["state"], "cancelled")
+        for action, params in (
+            ("speed", {"level": 9}),
+            ("speed", {"percent": 90}),
+            ("emergency_stop", {}),
+        ):
+            with self.assertRaises(PrinterError):
+                await printer.control(action, params)
+        self.assertEqual(len(self.sim.commands), 5)
+
+    async def test_without_developer_mode(self):
+        printer = await self.device(locked=True)
+        status = await printer.status()
+        self.assertEqual((status["online"], status["controls"]), (True, False))
+        self.assertIn("Developer Mode", status["message"])
+        with self.assertRaisesRegex(PrinterError, "Developer Mode"):
+            await printer.control("pause")
+        self.assertEqual(self.sim.commands, [])
+        # Some firmware only reveals the restriction in its reply.
+        with (
+            patch.object(bambu, "locked", return_value=False),
+            self.assertRaisesRegex(PrinterError, "Developer Mode"),
+        ):
+            await printer.control("pause")
+
+    async def test_unconfirmed_command_is_sent_once(self):
+        printer = await self.device(silent=True)
+        await printer.status()
+        real = asyncio.timeout
+        with (
+            patch.object(bambu.asyncio, "timeout", lambda s: real(min(s, 0.3))),
+            self.assertRaisesRegex(PrinterError, "not confirmed"),
+        ):
+            await printer.control("pause")
+        self.assertEqual(len(self.sim.commands), 1)
+
+    async def test_rejected_code_is_not_retried(self):
+        await self.device()
+        printer = bambu.BambuPrinter({**self.config, "api_key": "wrong123"})
+        for _ in range(3):
+            self.assertIn("Access code", (await printer.status())["message"])
+        self.assertEqual(len(self.sim.logins), 1)
+
+    async def test_changed_identity_never_receives_the_code(self):
+        await self.device()
+        printer = bambu.BambuPrinter({**self.config, "fingerprint": "0" * 64})
+        status = await printer.status()
+        self.assertFalse(status["online"])
+        self.assertIn("different device", status["message"])
+        self.assertEqual(self.sim.logins, [])
+
+    async def test_camera(self):
+        printer = await self.device()
+        response = await printer.camera(snapshot=True)
+        self.assertEqual(response.media_type, "image/jpeg")
+        self.assertTrue(response.body.startswith(b"\xff\xd8"))
+
+    async def test_discovery(self):
+        await self.device()
+        # The port probe ends before TLS starts, which asyncio's test server logs.
+        asyncio.get_running_loop().set_exception_handler(lambda *_: None)
+        rows = await bambu.discover(["127.0.0.1", "127.0.0.2"])
+        self.assertEqual(rows, [dict(host="127.0.0.1", serial=SERIAL, model="Bambu Lab P1S")])
+
+
+class Http(unittest.TestCase):
+    """Reuse the isolated server setup without inheriting its whole suite."""
+
+    key = test_api.Api.key
+    client = staticmethod(test_api.Api.client)
+    connected, ok, printer = test_api.Api.connected, test_api.Api.ok, test_api.Api.printer
+
+    def setUp(self):
+        test_api.Api.setUp(self)
+        self.identity = self.enterContext(
+            patch.object(bambu, "identify", return_value=(SERIAL, "a" * 64))
+        )
+        self.verify = self.enterContext(patch.object(bambu.BambuPrinter, "verify", return_value=None))
+        self.route = "/api/printers/bambu"
+        self.body = dict(name="P1S", host="192.168.1.60", code=CODE, serial=SERIAL)
+
+    def test_add_edit_and_remove(self):
+        c = self.connected()
+        self.assertEqual(self.client().post(self.route, json=self.body).status_code, 401)
+        saved = self.ok(c.post(self.route, json=self.body))
+        self.assertEqual((saved["model"], saved["machine"]), ("Bambu Lab P1S", "bambu"))
+        for text in (str(saved), c.get("/api/state").text):
+            self.assertNotIn(CODE, text)
+            self.assertNotIn("a" * 64, text)
+        self.assertIn("already added", c.post(self.route, json=self.body).text)
+        found = self.ok(c.post(self.route + "/find", json={"host": "192.168.1.60"}))
+        self.assertEqual(found["printers"][0]["saved"], saved["id"])
+
+        edit = {**self.body, "id": saved["id"], "code": "", "host": "192.168.1.61"}
+        moved = self.ok(c.post(self.route, json=edit))
+        self.assertEqual(moved["url"], "192.168.1.61")
+        self.assertNotEqual(moved["revision"], saved["revision"])
+        self.identity.return_value = (SERIAL, "b" * 64)
+        self.assertIn("Enter the access code", c.post(self.route, json=edit).text)
+        self.identity.return_value = ("01P00A000000002", "b" * 64)
+        self.assertIn("different printer", c.post(self.route, json=edit).text)
+
+        key = saved["id"]
+        code = dict(revision=moved["revision"], before="x", after="y")
+        self.assertEqual(c.put(f"/api/printers/{key}/gcode", json=code).status_code, 400)
+        k1 = dict(id=key, name="K1", machine="k1max", url="http://printer.invalid")
+        self.assertEqual(c.post("/api/printers", json=k1).status_code, 400)
+        self.ok(c.delete("/api/printers/" + key))
+        self.assertEqual(self.ok(c.get("/api/state"))["printers"], [])
+
+    def test_failures_save_nothing_and_hide_the_code(self):
+        c = self.connected()
+        self.verify.side_effect = PrinterError("Access code not accepted.")
+        self.assertEqual(c.post(self.route, json=self.body).status_code, 400)
+        long = c.post(self.route, json={**self.body, "code": "secret" * 9})
+        self.assertEqual(long.status_code, 422)
+        self.assertNotIn("secret", long.text)
+        self.assertEqual(self.ok(c.get("/api/state"))["printers"], [])
+
+    def test_search_uses_saved_printer_network(self):
+        c = self.connected()
+        self.printer(c, url="http://192.168.7.20:7125")
+        with patch.object(bambu, "discover", return_value=[]) as search:
+            result = self.ok(c.post(self.route + "/find", json={}))
+        self.assertEqual(result, {"networks": ["192.168.7.0/24"], "printers": []})
+        self.assertEqual(len(search.call_args[0][0]), 254)
+
+
+if __name__ == "__main__":
+    unittest.main()

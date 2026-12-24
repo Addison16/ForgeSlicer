@@ -3,7 +3,7 @@ export function printCodeUI(ui) {
   const { $, api, btn, esc, find, formBtn, group, i, note, sheet, consoleView, current, saved } = ui
 
   function button(p) {
-    if (!p) return ''
+    if (!p || p.machine === 'bambu') return ''
     return btn(
       'print-code',
       `<span class="grow">Start &amp; end G-code<small>${p.print_code ? 'Custom' : 'SimpleAF defaults'}</small></span>${i('chevron-right', 16)}`,

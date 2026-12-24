@@ -17,7 +17,7 @@ import httpx
 from fastapi import APIRouter
 from fastapi.responses import Response
 
-from . import store
+from . import bambu, store
 from .printer import Printer
 
 router = APIRouter()
@@ -279,7 +279,7 @@ async def _predict(config: _Services, printer: Printer, transport=None) -> float
 
 
 async def _poll(config: _Services, row: dict, watch: _Watch, *, transport=None):
-    printer = Printer(row)
+    printer = bambu.client(row, Printer)
     status = await printer.status()
     state, filename = status["state"], status["filename"]
     if state in ("offline", "busy", "startup"):

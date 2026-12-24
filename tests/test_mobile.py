@@ -130,6 +130,49 @@ class Mobile(unittest.TestCase):
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
 
+    def test_bambu_add_and_control(self):
+        p = self.p
+        sim = subprocess.Popen(
+            [sys.executable, "-m", "tools.bambu_simulator"], cwd=ROOT, stdout=subprocess.PIPE, text=True
+        )
+        self.addCleanup(sim.stdout.close)
+        self.addCleanup(sim.wait, 10)
+        self.addCleanup(sim.kill)
+        self.assertIn("access code", sim.stdout.readline())
+        self.act("pick-printer")
+        self.act("bambu-find")
+        # Loopback is never scanned, so use the address form.
+        p.fill("#bambu-host [name=host]", "127.0.0.1")
+        p.click("#bambu-host [type=submit]")
+        p.wait_for_selector("#bambu")
+        self.assertIn("P1S", p.locator("#sheet h2").inner_text())
+        p.fill("#bambu [name=code]", "wrong123")
+        p.click("#bambu [type=submit]")
+        p.locator("#sheet .problem", has_text="Access code not accepted").wait_for()
+        p.fill("#bambu [name=code]", "12345678")
+        p.click("#bambu [type=submit]")
+        p.wait_for_selector('[data-action="control"][data-v="pause"]')
+        self.assertIn("Bambu Lab P1S", p.locator(".annotation").inner_text())
+        self.assertEqual(p.locator("#console-inline").count(), 0)
+        self.assertEqual(p.locator('[data-v="emergency_stop"]').count(), 0)
+        camera = p.locator("#camera")
+        camera.wait_for()
+        for _ in range(50):
+            if camera.evaluate("el => el.naturalWidth"):
+                break
+            p.wait_for_timeout(100)
+        else:
+            self.fail("No camera picture")
+        self.act("control", "pause")
+        p.wait_for_selector('[data-action="control"][data-v="resume"]')
+        self.act("speed")
+        self.act("bambu-speed", 3)
+        p.locator("#sensors", has_text="124%").wait_for()
+        # Slicing stays on SimpleAF machines.
+        p.goto(self.url + "/#prepare")
+        self.assertEqual(p.locator("#machine option", has_text="P1S").count(), 0)
+        self.assertEqual(self.errors, [])
+
     def test_password_setup_and_new_browser(self):
         p = self.p
         p.set_viewport_size({"width": 320, "height": 640})

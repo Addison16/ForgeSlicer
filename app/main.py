@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import (
     __version__,
+    bambu,
     connections,
     desktop_plugins,
     extensions,
@@ -68,7 +69,10 @@ def item(kind, key):
 
 
 def public_printer(p):
-    return {**{k: v for k, v in p.items() if k != "api_key"}, "has_key": bool(p.get("api_key"))}
+    return {
+        **{k: v for k, v in p.items() if k not in ("api_key", "fingerprint")},
+        "has_key": bool(p.get("api_key")),
+    }
 
 
 def stop_process(proc):
@@ -197,6 +201,7 @@ async def lifespan(app):
         alerts.cancel()
         task.cancel()
         await asyncio.gather(task, alerts, update_task, refresh_library, return_exceptions=True)
+        await bambu.disconnect_all()
 
 
 app = FastAPI(
@@ -314,6 +319,8 @@ async def validation_error(request: Request, exc):
     # FastAPI normally echoes rejected input, including malformed credentials.
     if request.url.path in ("/api/login", "/api/password"):
         return fail(422, "Check the password fields and try again.")
+    if request.url.path.startswith("/api/printers/bambu"):
+        return fail(422, "Check the printer name, address and access code.")
     return await request_validation_exception_handler(request, exc)
 
 
@@ -466,7 +473,7 @@ async def check_printers():
         async with slots:
             try:
                 async with asyncio.timeout(12):
-                    result = await Printer(config).status()
+                    result = await bambu.client(config, Printer).status()
                 state = result.get("state")
                 if state not in {
                     "standby",
@@ -1101,11 +1108,98 @@ async def add_printer(b: Config):
     p["id"] = b.id or secrets.token_hex(10)
     async with locks["p" + p["id"]]:
         old = item("printers", b.id) if b.id else {}
+        if bambu.is_bambu(old):
+            raise ValueError("Edit this printer from its Bambu settings.")
         if b.api_key is None:
             p["api_key"] = old.get("api_key", "") if old.get("url") == b.url else ""
         p = validate_config(p)
         if old.get("print_code") and old["machine"] == p["machine"] and old["url"] == p["url"]:
             p["print_code"] = old["print_code"]
+        p["revision"] = secrets.token_hex(8)
+        return public_printer(put("printers", p))
+
+
+class BambuSearch(Input):
+    host: str = Field("", max_length=253)
+
+
+@app.post("/api/printers/bambu/find")
+async def find_bambu(b: BambuSearch, request: Request):
+    async with locks["find-bambu"]:
+        if b.host:
+            host = bambu.address(b.host)
+            serial, _ = await bambu.identify(host)
+            found = [dict(host=host, serial=serial, model=bambu.model_name(serial))]
+            searched = []
+        else:
+            # Only the private networks this workshop already uses, never an arbitrary range.
+            nets = bambu.networks(
+                request.url.hostname or "",
+                *(urlsplit(p["url"]).hostname or p["url"] for p in records("printers")),
+                request.client.host if request.client else "",
+            )
+            searched = [str(net) for net in nets]
+            found = await bambu.discover([host for net in nets for host in net.hosts()])
+        saved = {p.get("serial"): p["id"] for p in records("printers") if bambu.is_bambu(p)}
+        return {
+            "networks": searched,
+            "printers": [dict(row, saved=saved.get(row["serial"], "")) for row in found],
+        }
+
+
+class BambuConfig(Input):
+    name: str = Field(min_length=1, max_length=60)
+    host: str = Field(max_length=253)
+    code: str = Field("", max_length=32)
+    serial: str = Field("", max_length=20)
+    camera_url: str = Field("", max_length=1024)
+    snapshot_url: str = Field("", max_length=1024)
+    id: str = ""
+
+
+@app.post("/api/printers/bambu")
+async def save_bambu(b: BambuConfig):
+    async with locks["save-bambu"], locks["p" + b.id]:
+        old = item("printers", b.id) if b.id else {}
+        if old and not bambu.is_bambu(old):
+            raise ValueError("Choose a Bambu printer to edit.")
+        host = bambu.address(b.host)
+        found, fingerprint = await bambu.identify(host)
+        wanted = b.serial.upper() or old.get("serial", "")
+        serial = found or wanted
+        if not serial:
+            raise ValueError("Enter the serial number shown on the printer, then connect again.")
+        if wanted and serial != wanted:
+            raise ValueError("A different printer answered at that address. Search again.")
+        if any(p.get("serial") == serial and p["id"] != b.id for p in records("printers")):
+            raise ValueError("This printer is already added.")
+        code = b.code
+        if not code:
+            # A saved code goes only to the same certificate, even at a new address.
+            if fingerprint != old.get("fingerprint"):
+                raise ValueError("Enter the access code from the printer's screen.")
+            code = old["api_key"]
+        p = bambu.validate_config(
+            dict(
+                id=b.id or secrets.token_hex(10),
+                name=b.name,
+                model=bambu.model_name(serial),
+                url=host,
+                serial=serial,
+                api_key=code,
+                fingerprint=fingerprint,
+                camera_url=b.camera_url,
+                snapshot_url=b.snapshot_url,
+            )
+        )
+        if old:
+            p["created"] = old["created"]
+            await bambu.disconnect(old)
+        try:
+            await bambu.BambuPrinter(p).verify()
+        except ValueError:
+            await bambu.disconnect(p)
+            raise
         p["revision"] = secrets.token_hex(8)
         return public_printer(put("printers", p))
 
@@ -1120,6 +1214,8 @@ class PrintCode(Input):
 async def save_print_code(key: str, b: PrintCode):
     async with locks["p" + key]:
         printer = item("printers", key)
+        if bambu.is_bambu(printer):
+            raise ValueError("Start and end G-code apply to SimpleAF printers.")
         if b.revision != printer["revision"]:
             raise ValueError("Printer changed. Refresh and reopen its G-code editor.")
         printer["print_code"] = print_code.normalize(b.before, b.after)
@@ -1130,13 +1226,19 @@ async def save_print_code(key: str, b: PrintCode):
 @app.delete("/api/printers/{key}")
 async def delete_printer(key: str):
     async with locks["p" + key]:
+        old = get("printers", key) or {}
         remove("printers", key)
+        if bambu.is_bambu(old):
+            await bambu.disconnect(old)
     return {"ok": True}
 
 
 @app.get("/api/printers/{key}/status")
 async def printer_status(key: str):
-    return {**await Printer(item("printers", key)).status(), "monitor": monitor.latest(key)}
+    return {
+        **await bambu.client(item("printers", key), Printer).status(),
+        "monitor": monitor.latest(key),
+    }
 
 
 @app.get("/api/printers/{key}/console")
@@ -1144,7 +1246,7 @@ async def printer_console(key: str, revision: str, since: str = ""):
     config = item("printers", key)
     if config["revision"] != revision:
         raise HTTPException(409, "Printer settings changed. Reload Live to reconnect.")
-    entries = await Printer(config).console()
+    entries = await bambu.client(config, Printer).console()
     if item("printers", key)["revision"] != revision:
         raise HTTPException(409, "Printer settings changed. Reload Live to reconnect.")
     version = hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:24]
@@ -1154,7 +1256,7 @@ async def printer_console(key: str, revision: str, since: str = ""):
 
 @app.get("/api/printers/{key}/camera")
 async def camera(key: str, snapshot: bool = False):
-    return await Printer(item("printers", key)).camera(snapshot=snapshot)
+    return await bambu.client(item("printers", key), Printer).camera(snapshot=snapshot)
 
 
 class Command(Input):
@@ -1171,7 +1273,7 @@ async def control(key: str, b: Command):
     config = item("printers", key)
     if b.revision != config["revision"]:
         raise ValueError("Printer configuration changed. Refresh and check the printer.")
-    return await Printer(config).control(b.action, b.params)
+    return await bambu.client(config, Printer).control(b.action, b.params)
 
 
 class Send(Input):
