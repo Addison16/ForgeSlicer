@@ -1,15 +1,18 @@
 """Bambu LAN client against a loopback TLS simulator. No printer or Bambu service is contacted."""
 
 import asyncio
+import io
 import tempfile
 import unittest
 from ipaddress import IPv4Network
 from pathlib import Path
 from unittest.mock import patch
 
-from app import bambu
+from PIL import Image
+
+from app import bambu, bambu_video
 from app.printer import PrinterError
-from tests import test_api
+from tests import rtsp_camera, test_api
 from tools.bambu_simulator import CODE, SERIAL, Simulator, certificate
 
 
@@ -34,6 +37,12 @@ class Rules(unittest.TestCase):
     def test_merge_keeps_unreported_values(self):
         old = {"a": {"x": 1, "y": 2}, "b": [1]}
         self.assertEqual(bambu._merge(old, {"a": {"y": 3}, "b": []}), {"a": {"x": 1, "y": 3}, "b": []})
+
+    def test_stream_path_ignores_everything_but_the_path(self):
+        default = "/streaming/live/1"
+        self.assertEqual(bambu_video.stream_path("rtsps://a:b@other.invalid:1/live/2?x=1"), "/live/2")
+        for value in (None, "disable", "", "rtsps://host", "rtsps://host/a b", "rtsp://[x/y"):
+            self.assertEqual(bambu_video.stream_path(value), default)
 
 
 class Session(unittest.IsolatedAsyncioTestCase):
@@ -103,6 +112,50 @@ class Session(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await printer.status())["light"])
         gateway = {**self.config, "serial": serial, "camera_url": "http://gateway/h2c.mjpeg"}
         self.assertTrue((await bambu.BambuPrinter(gateway).status())["camera"])
+
+    async def video(self, code=CODE):
+        await self.device()
+        serial = self.sim.serial = "31B00A000000001"
+        self.sim.report["ipcam"] = {"rtsp_url": "rtsps://192.168.1.60:322/streaming/live/1"}
+        source = rtsp_camera.Camera(code)
+        server = await asyncio.start_server(source, "127.0.0.1", 0, ssl=self.context)
+        self.addCleanup(server.close)
+        self.enterContext(patch.object(bambu, "VIDEO_PORT", server.sockets[0].getsockname()[1]))
+        return bambu.BambuPrinter({**self.config, "serial": serial}), source
+
+    async def test_rtsp_video_becomes_jpeg(self):
+        printer, source = await self.video()
+        self.assertTrue((await printer.status())["camera"])
+        response = await printer.camera(snapshot=True)
+        with Image.open(io.BytesIO(response.body)) as image:
+            self.assertEqual((image.format, image.size), ("JPEG", (1280, 720)))
+            red, green, blue = image.convert("RGB").getpixel((640, 360))
+        self.assertTrue(red > 200 and 70 < green < 130 and blue < 90)
+        self.assertEqual([m for m, *_ in source.requests][-3:], ["DESCRIBE", "SETUP", "PLAY"])
+        for _ in range(50):  # The printer connection must not outlive the viewer.
+            if not source.open:
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(source.open, 0)
+
+    async def test_rtsp_refusal_hides_the_code(self):
+        printer, source = await self.video(code="different")
+        with self.assertRaises(PrinterError) as caught:
+            await printer.camera(snapshot=True)
+        self.assertNotIn(CODE, str(caught.exception))
+        self.assertIn(("DESCRIBE", True), [(method, signed) for method, _, signed in source.requests])
+        self.assertNotIn("PLAY", [method for method, *_ in source.requests])
+
+    async def test_rtsp_certificate_is_pinned(self):
+        printer, source = await self.video()
+        server = await asyncio.start_server(source, "127.0.0.1", 0, ssl=self.impostor)
+        self.addCleanup(server.close)
+        with (
+            patch.object(bambu, "VIDEO_PORT", server.sockets[0].getsockname()[1]),
+            self.assertRaisesRegex(PrinterError, "identity"),
+        ):
+            await printer.camera(snapshot=True)
+        self.assertEqual(source.requests, [])
 
     async def test_a1(self):
         await self.device()

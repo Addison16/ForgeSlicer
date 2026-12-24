@@ -85,7 +85,7 @@ export function bambuPrinters(ui) {
         saved
           ? group(
               'Camera settings',
-              `<p>P1 and A1 cameras work without setup. X1, P2 and H2 cameras use RTSP and need a gateway that provides MJPEG or JPEG.</p>
+              `<p>Leave empty to use the printer’s camera. On X1, P2 and H2, turn on LAN live view at the printer first.</p>
               ${field('Live stream URL', 'camera_url', p.camera_url, 'http://gateway/stream.mjpeg', 'url')}${field('Snapshot URL', 'snapshot_url', p.snapshot_url, 'http://gateway/frame.jpeg', 'url')}`,
               'camera',
             )

@@ -20,16 +20,18 @@ import time
 from ipaddress import IPv4Network, ip_address
 from itertools import count
 
+from . import bambu_video
 from .printer import _MAX_FRAME, Printer, PrinterError, _mapping, _number, _url
 
 MACHINE = "bambu"
 MQTT_PORT = 8883
 CAMERA_PORT = 6000
+VIDEO_PORT = 322
 IDLE = 600  # Keep one session open. P1 printers can lag if asked for a full report often.
 _MAX_PACKET = 2 * 1024 * 1024
 _LOCKED = 0x20000000
 _CANCELLED = 0x0300400C
-_BUILTIN = "bambu-jpeg"
+_BUILTIN = "bambu-camera"
 # Bambu's published prefixes, then newer models identified by community projects.
 # https://wiki.bambulab.com/en/general/find-sn
 _MODELS = {
@@ -47,7 +49,7 @@ _MODELS = {
     "20P": "X2D",
     "26A": "A2L",
 }
-# These serve JPEG frames. Other models use RTSPS, which needs a separate gateway.
+# These serve JPEG frames. Other models use RTSPS.
 _JPEG_MODELS = ("01S", "01P", "030", "039", "26A")
 _STATES = {
     "IDLE": "standby",
@@ -166,10 +168,9 @@ async def identify(host: str) -> tuple[str, str]:
 
 async def camera_identity(host: str, serial: str) -> str:
     """Certificate digest of the built-in camera, pinned when the operator enters a code."""
-    if serial[:3] not in _JPEG_MODELS:
-        return ""
     try:
-        _, writer, _, digest = await _dial(host, CAMERA_PORT)
+        port = CAMERA_PORT if serial[:3] in _JPEG_MODELS else VIDEO_PORT
+        _, writer, _, digest = await _dial(host, port)
     except (OSError, TimeoutError):
         return ""
     await _hang_up(writer)
@@ -469,6 +470,12 @@ def _nozzles(report):
     return dict(right=found[0], left=found[1]) if len(found) == 2 else None
 
 
+def _camera_ready(serial, report) -> bool:
+    """RTSPS printers report "disable" until LAN live view is turned on at the printer."""
+    address = _mapping(report.get("ipcam")).get("rtsp_url")
+    return serial[:3] in _JPEG_MODELS or (isinstance(address, str) and address.startswith("rtsp"))
+
+
 def locked(report) -> bool:
     """True when the firmware wants commands signed by Bambu software."""
     try:
@@ -553,7 +560,7 @@ class BambuPrinter(Printer):
             speed_level=_reading(data.get("spd_lvl")),
             fan=round((_reading(data.get("cooling_fan_speed")) or 0) / 15 * 100),
             light=any(_lights(data).values()) if _lights(data) else None,
-            camera=manual or self.config["serial"][:3] in _JPEG_MODELS,
+            camera=manual or _camera_ready(self.config["serial"], data),
         )
         out["snapshot"] = out["camera"]
         return out
@@ -620,7 +627,7 @@ class BambuPrinter(Printer):
 
     async def _cameras(self, client):
         stream, snapshot = self.config.get("camera_url"), self.config.get("snapshot_url")
-        if not stream and not snapshot and self.config["serial"][:3] in _JPEG_MODELS:
+        if not stream and not snapshot:
             return _BUILTIN, None
         return stream or None, snapshot or None
 
@@ -629,14 +636,26 @@ class BambuPrinter(Printer):
             async for frame in super()._frames(stream, still):
                 yield frame
             return
+        jpeg = self.config["serial"][:3] in _JPEG_MODELS
+        path = ""
+        if not jpeg:
+            camera = _mapping((await _link(self.config).snapshot()).get("ipcam"))
+            path = bambu_video.stream_path(camera.get("rtsp_url"))
         try:
-            reader, writer, _, digest = await _dial(self.config["url"], CAMERA_PORT)
+            port = CAMERA_PORT if jpeg else VIDEO_PORT
+            reader, writer, _, digest = await _dial(self.config["url"], port)
             try:
                 # A matching serial number alone proves nothing. Anyone can put it in a certificate.
                 if digest not in (self.config["fingerprint"], self.config.get("camera_fingerprint")):
                     raise PrinterError(
                         "Camera identity doesn't match this printer. Edit it and enter the access code again."
                     )
+                if not jpeg:
+                    video = bambu_video.frames(reader, writer, path, "bblp", self.config["api_key"])
+                    async with contextlib.aclosing(video):
+                        async for frame in video:
+                            yield frame
+                    return
                 login = struct.pack("<4I", 0x40, 0x3000, 0, 0)
                 login += struct.pack("32s32s", b"bblp", self.config["api_key"].encode())
                 writer.write(login)
