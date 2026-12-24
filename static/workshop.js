@@ -64,7 +64,7 @@ export function workshop(ui) {
         'studio',
         'monitor',
         'Orca desktop',
-        u.studio ? 'Plug-ins · MakerWorld · Bambu Lab' : 'Check desktop status · Plug-ins',
+        u.studio ? 'Ready · Plug-ins · MakerWorld · Bambu Lab' : 'Check desktop status · Plug-ins',
       ) +
       '</section>'
     )
@@ -268,10 +268,36 @@ export function workshop(ui) {
       if (list.isConnected) list.innerHTML = plugins.inventory({ available: false })
     }
   }
-  async function showPlugins(key = '', term = $('#search input')?.value.trim() || '') {
+  function desktopState(info) {
+    if (info.locked) return 'locked'
+    if (info.studio_state === 'busy' && !screen) return 'busy'
+    return info.studio ? 'ready' : info.studio_state || 'external'
+  }
+  const desktopRequest = (path = 'updates') =>
+    api(path, path === 'updates' ? undefined : {}, undefined, AbortSignal.timeout(10000))
+  async function showPlugins(key = '', term = $('#sheet[open] .sheethead')?.makerTerm || $('#search input')?.value.trim() || '', start = '') {
     const active = captureView()
-    const info = await api('updates')
-    if (active()) studioHelp(info.studio, key, term)
+    try {
+      let info = await desktopRequest()
+      if (!active()) return
+      const state = desktopState(info)
+      if ((state === 'builtin' && (key === 'bambu' || start)) ||
+          (state === 'failed' && start) ||
+          (['shared', 'shared_failed'].includes(state) && start === 'shared')) {
+        const path = start === 'shared' ? 'studio/start?allow_shared=true' : 'studio/start'
+        info = { ...info, ...await desktopRequest(path) }
+      }
+      if (!active()) return
+      if (key === 'bambu' && start === 'account' && desktopState(info) === 'ready') {
+        close()
+        return connect('bambu')
+      }
+      studioHelp(desktopState(info), key, term, info)
+    } catch (e) {
+      if (!active()) return
+      if (e.status === 401) return report(e)
+      studioHelp(e.status === 409 ? 'locked' : 'offline', key, term)
+    }
   }
   function connect(key, head) {
     if (key === 'bambu') {
@@ -284,42 +310,40 @@ export function workshop(ui) {
     }
     if (!screen) navTo('desktop')
   }
-  async function openBambu() {
-    const active = captureView()
-    const info = await api('updates')
-    if (!active()) return
-    if (!info.studio) return studioHelp(false, 'bambu', '')
-    close()
-    connect('bambu')
-  }
-  function studioHelp(ready, key, term) {
+  function studioHelp(state, key, term, info, until = Date.now() + 150000) {
+    if (info) {
+      Object.assign(current().updates, info)
+      if ($('#systems')) $('#systems').innerHTML = summary()
+    }
+    if (state === 'ready' && key === 'bambu' && !screen) {
+      close()
+      return connect('bambu')
+    }
     sheet(
       plugins.title(key),
-      plugins.content(key, ready, term) +
+      plugins.content(key, state, term) +
         '<p>' + link(guide + '#desktop-plug-ins', 'Setup & compatibility') + '</p>',
     )
     if (key === 'maker') $('#sheet .sheethead').makerTerm = term
-    if (ready) return installed()
+    if (state === 'ready') return installed()
+    if (!['starting', 'external'].includes(state)) return
     const active = captureView()
     const check = async () => {
       if (!active()) return
-      if (!document.hidden) {
-        try {
-          const state = await api('updates')
-          if (!active()) return
-          if (state.studio) {
-            current().updates = state
-            if ($('#systems')) $('#systems').innerHTML = summary()
-            studioHelp(true, key, term)
-            return
-          }
-        } catch (e) {
-          if (e.status === 401 && active()) return report(e)
-        }
+      try {
+        const next = await desktopRequest()
+        if (!active()) return
+        const status = desktopState(next)
+        if (status !== state) return studioHelp(status, key, term, next, until)
+      } catch (e) {
+        if (!active()) return
+        if (e.status === 401) return report(e)
+        return studioHelp('offline', key, term)
       }
-      if (active()) setTimeout(check, 4000)
+      if (Date.now() >= until) return studioHelp('timeout', key, term)
+      setTimeout(check, 2000)
     }
-    setTimeout(check, 3000)
+    setTimeout(check, 1500)
   }
   async function exchange() {
     const active = captureView()
@@ -491,6 +515,7 @@ export function workshop(ui) {
         if (gen !== cycle) return
         $('#desk-status').textContent = 'Orca desktop'
         $('#desk-type').disabled = false
+        toast('Orca desktop ready')
         bambu.mount()
         if (projectPath) toast('Choose File → Open, then the folder button → Type project path.')
       })
@@ -582,7 +607,10 @@ export function workshop(ui) {
         })
       },
       studio: () => showPlugins(),
-      'bambu-account': openBambu,
+      'bambu-account': () => showPlugins('bambu', '', 'account'),
+      'start-studio': key => showPlugins(key, undefined, 'builtin'),
+      'start-shared': key => showPlugins(key, undefined, 'shared'),
+      'retry-studio': key => showPlugins(key),
       'bambu-step': bambu.show,
       'plugin-help': key => showPlugins(key),
       'plugin-refresh': installed,
@@ -601,6 +629,7 @@ export function workshop(ui) {
       },
       'connect-studio': key => {
         const head = $('#sheet[open] .sheethead')
+        if (!head && !screen && bambu.active()) return showPlugins('bambu', '', 'account')
         close()
         connect(key, head)
       },

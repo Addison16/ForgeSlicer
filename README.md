@@ -4,9 +4,9 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.8
+## New in ForgeSlice 0.6.9
 
-The bottom tabs take up less room on phones. On iPhone, reopen ForgeSlice after updating. If a blank strip remains below the tabs, [refresh the Home Screen shortcut](docs/releases/v0.6.8.md#updating).
+On a single-container install, tapping **Bambu Lab account** starts Orca and opens the guide when it’s ready. Existing two-container installs keep using their own desktop. [Startup and privacy](docs/updates.md#desktop-plug-ins)
 
 ## Bambu Lab sign-in
 
@@ -14,7 +14,7 @@ The bottom tabs take up less room on phones. On iPhone, reopen ForgeSlice after 
 
 ## Desktop plug-ins
 
-**Use your Orca subscriptions from your phone.** Open **Settings → Orca desktop → Activate subscriptions**. Follow the guide beside the live desktop. **Discover → MakerWorld** can send a model number or search to an installed browsing tab. These plug-ins run in the desktop container. [Set up plug-ins and printer access](docs/updates.md#desktop-plug-ins)
+**Use your Orca subscriptions from your phone.** Open **Settings → Orca desktop → Activate subscriptions**. Follow the guide beside the live desktop. **Discover → MakerWorld** can send a model number or search to an installed browsing tab. These plug-ins run inside desktop Orca. [Set up plug-ins and printer access](docs/updates.md#desktop-plug-ins)
 
 ## Using the library and slicer
 
@@ -36,7 +36,7 @@ The bottom tabs take up less room on phones. On iPhone, reopen ForgeSlice after 
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.8` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.9` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 

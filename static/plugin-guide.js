@@ -106,11 +106,37 @@ export function pluginGuide(ui, menu, hub) {
       ${menu('bambu-account', 'user-round', 'Bambu Lab account', 'Sign in and choose a printer in Orca')}
     </div>`
   }
-  function content(key, ready, term) {
+  function desktopStatus(key, state) {
+    const messages = {
+      builtin: 'Start Orca here to use desktop plug-ins.',
+      starting: key === 'bambu'
+        ? 'Starting Orca… The Bambu sign-in guide will open automatically.'
+        : 'Starting Orca… This can take a minute on the first launch.',
+      external: 'Waiting for your separate Orca desktop. In your server’s Docker dashboard, select studio and tap Start. If it’s running, check that both containers share the same desktop connection.',
+      shared: 'This server can’t isolate Orca from your workshop files. Only start it if you trust the desktop and its plug-ins.',
+      shared_failed: 'Orca couldn’t start. Check available memory and storage. Orca and its plug-ins will have access to your workshop files.',
+      busy: 'Orca is open on another screen. Disconnect there, then try again.',
+      locked: 'ForgeSlice is updating. Try again after the update finishes.',
+      disabled: 'Desktop access is turned off on this server.',
+      unavailable: 'This installation has no built-in desktop. In your server’s Docker dashboard, update ForgeSlice to the full image.',
+      failed: 'Orca couldn’t start. Check available memory and storage, then try again.',
+      timeout: 'Orca hasn’t connected yet. Check the server’s Docker dashboard, then try again.',
+      offline: 'Couldn’t reach ForgeSlice. Check your connection and try again.',
+    }
+    let button = ''
+    if (state === 'shared' || state === 'shared_failed')
+      button = btn('start-shared', 'Start built-in Orca', 'monitor', 'wide primary', key)
+    else if (state === 'builtin' || state === 'failed')
+      button = btn('start-studio', state === 'failed' ? 'Try again' : 'Start Orca desktop', 'monitor', 'wide primary', key)
+    else if (!['starting', 'disabled'].includes(state))
+      button = btn('retry-studio', 'Check again', 'refresh-cw', 'wide', key)
+    return '<div class="desktop-status" role="status">' + note(messages[state] || messages.offline, 'monitor') + '</div>' + button
+  }
+  function content(key, state, term) {
+    const ready = state === 'ready'
     const action = ready
       ? btn('connect-studio', key === 'bambu' ? 'Open Bambu sign-in' : key ? 'Guide me in Orca' : $('#desktop-view') ? 'Return to desktop' : 'Open desktop', 'monitor', 'wide primary', key)
-      : note('Desktop offline. Checking automatically while this stays open.', 'monitor') +
-        btn('plugin-help', 'Check again', 'refresh-cw', 'wide', key)
+      : desktopStatus(key, state)
     const start = key === 'maker' ? makerActions(term) + '<h3>Inside Orca</h3>' +
       (ready ? btn('connect-studio', handoff(term) ? 'Search in Orca' : 'Use installed tab', 'search', 'wide', 'browse') : '') :
       key === 'bambu' || key === 'bamboo'
@@ -129,9 +155,10 @@ export function pluginGuide(ui, menu, hub) {
     const installed = ready
       ? `<div class="plug-stock"><div class="row"><h3 class="grow">On this desktop</h3>${ib('plugin-refresh', 'refresh-cw', 'Refresh installed list')}</div>
          <div id="plugin-list" aria-live="polite"><small>Reading install records…</small></div></div>`
-      : '<p>If the desktop stays offline, start the studio service from your Docker project folder.</p><pre class="setup-line">docker compose up -d --no-deps --no-build --pull never studio</pre>'
+      : ''
     if (key === 'bambu') return action +
-      (ready ? '<p>Use a private connection. Your Orca desktop stays signed in after you disconnect.</p>' : installed) +
+      (ready ? '<p>Use a private connection. Your Orca desktop stays signed in after you disconnect.</p>' :
+        btn('bambu-find', 'Find a printer on my network', 'search', 'wide')) +
       '<details><summary>Setup help and Hub subscriptions</summary>' + start + setup + '</details>' +
       btn('plugin-help', 'All plug-ins', 'arrow-left', 'wide')
     return start + action + setup + extra + installed +

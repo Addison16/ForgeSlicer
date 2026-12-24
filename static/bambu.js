@@ -100,6 +100,7 @@ export function bambuAccount(ui, focus) {
     refresh()
   }
   return {
+    active: () => active,
     open() {
       active = true
       page = ''

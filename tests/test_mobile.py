@@ -667,10 +667,16 @@ class Mobile(unittest.TestCase):
 
     def test_desktop_detects_startup(self):
         p = self.p
+        p.evaluate("""() => {
+          const original = window.fetch.bind(window)
+          window.fetch = (...args) => args[0] === '/api/updates'
+            ? Promise.resolve(Response.json({studio_state:'external',studio:false}))
+            : original(...args)
+        }""")
         self.act("settings")
         self.act("studio")
-        p.wait_for_selector(".setup-line")
-        self.assertNotIn("--studio", p.locator(".setup-line").inner_text())
+        p.wait_for_selector(".desktop-status")
+        self.assertNotIn("docker compose", p.locator("#sheet").inner_text())
         p.evaluate("""() => {
           const original = window.fetch.bind(window)
           window.fetch = async (...args) => {
@@ -712,7 +718,8 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector("#slice-form")
         self.act("pick-printer")
         self.act("bambu-account")
-        p.wait_for_selector("#sheet:has-text('Desktop offline')")
+        p.wait_for_selector("#sheet [data-action=bambu-find]")
+        self.assertNotIn("docker compose", p.locator("#sheet").inner_text())
         p.locator("#sheet summary").click()
         p.wait_for_selector(".plug-switch")
         self.assertIn("Enable Bambu network plug-in", p.locator(".plug-steps").inner_text())
@@ -740,6 +747,76 @@ class Mobile(unittest.TestCase):
         """,
             ),
         )
+
+    def test_plugin_bambu_starts_orca(self):
+        p = self.p
+        self.mock_studio({"available": True, "bambu_hint": "wizard"})
+        state = {"studio": False, "studio_state": "builtin"}
+        starts = []
+
+        def launch(route):
+            starts.append((route.request.method, urlsplit(route.request.url).query))
+            state.update(studio_state="starting")
+            route.fulfill(json=state)
+
+        p.route("**/api/updates", lambda r: r.fulfill(json=state))
+        p.route("**/api/studio/start*", launch)
+        self.act("settings")
+        self.act("bambu-account")
+        p.wait_for_selector(".desktop-status:has-text('Starting Orca')")
+        self.assertNotIn("docker compose", p.locator("#sheet").inner_text())
+        self.assertFalse(p.locator("#desk-surface").count())
+        state.update(studio=True, studio_state="ready")
+        p.wait_for_selector("#desk-coach:has-text('setup wizard')")
+        self.assertEqual(starts, [("POST", "")])
+        self.assertEqual(p.evaluate("connections"), 1)
+        self.assertFalse(self.errors)
+
+    def test_plugin_bambu_shared_consent_and_dismissal(self):
+        p = self.p
+        self.mock_studio({"available": True})
+        state = {"studio": False, "studio_state": "shared"}
+        starts = []
+
+        def launch(route):
+            starts.append(urlsplit(route.request.url).query)
+            state.update(studio_state="shared_failed" if len(starts) == 1 else "starting")
+            route.fulfill(json=state)
+
+        p.route("**/api/updates", lambda r: r.fulfill(json=state))
+        p.route("**/api/studio/start*", launch)
+        p.route("**/api/printers/bambu/find", lambda r: r.fulfill(json={"printers": [], "networks": []}))
+        self.act("settings")
+        self.act("bambu-account")
+        p.wait_for_selector(".desktop-status:has-text('workshop files')")
+        self.assertEqual(starts, [])
+        self.act("start-shared")
+        p.wait_for_selector(".desktop-status:has-text('couldn’t start')")
+        self.act("start-shared")
+        p.wait_for_selector(".desktop-status:has-text('Starting Orca')")
+        p.click("#sheet [data-action=bambu-find]")
+        p.wait_for_selector("#bambu-host")
+        state.update(studio=True, studio_state="ready")
+        p.wait_for_timeout(2000)
+        self.assertTrue(p.locator("#bambu-host").is_visible())
+        self.assertFalse(p.locator("#desk-surface").count())
+        self.assertEqual(starts, ["allow_shared=true"] * 2)
+        self.assertFalse(self.errors)
+
+    def test_plugin_bambu_timeout_and_busy(self):
+        p = self.p
+        state = {"studio": False, "studio_state": "starting"}
+        p.route("**/api/updates", lambda r: r.fulfill(json=state))
+        self.act("settings")
+        self.act("bambu-account")
+        p.wait_for_selector(".desktop-status:has-text('Starting Orca')")
+        p.evaluate("() => { const now = Date.now(); Date.now = () => now + 160000 }")
+        p.wait_for_selector(".desktop-status:has-text('hasn’t connected')")
+        state.update(studio=True, studio_state="busy")
+        self.act("retry-studio")
+        p.wait_for_selector(".desktop-status:has-text('another screen')")
+        self.assertFalse(p.locator("#desk-surface").count())
+        self.assertFalse(self.errors)
 
     def test_plugin_bambu_account(self):
         p = self.p
@@ -887,7 +964,7 @@ class Mobile(unittest.TestCase):
         p = self.p
         self.act("settings")
         self.act("studio")
-        p.wait_for_selector(".setup-line")
+        p.wait_for_selector(".desktop-status")
         self.assertTrue(
             p.locator('a[href="https://cloud.orcaslicer.com/app/plugins/plugin-hub"]').is_visible()
         )
@@ -937,10 +1014,10 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector("html[data-policy=pending]", state="attached")
         self.act("close")
         self.act("studio")
-        p.wait_for_selector(".setup-line")
+        p.wait_for_selector(".desktop-status")
         p.evaluate("() => window.releasePolicy()")
         p.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
-        self.assertTrue(p.locator(".setup-line").is_visible())
+        self.assertTrue(p.locator(".desktop-status").is_visible())
         self.assertLessEqual(p.evaluate("document.documentElement.scrollWidth"), 320)
         self.act("close")
         self.act("addons")

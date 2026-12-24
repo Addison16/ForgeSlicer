@@ -22,6 +22,7 @@ services:
       - studio-files:/exchange
     environment:
       FORGESLICE_DATA: /data
+      FORGESLICE_DESKTOP: external
       FORGESLICE_PASSWORD: "${FORGESLICE_PASSWORD:-}"
       FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-127.0.0.1}"
       ORCA_BIN: /opt/orca/AppRun

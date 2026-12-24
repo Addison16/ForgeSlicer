@@ -172,13 +172,14 @@ def inventory(wire):
 
 
 if __name__ == "__main__":
+    wire = Path(os.environ.get("FORGE_WIRE", "/wire"))
     previous = None
     last = -5
     while True:
         try:
             current = _dialog()
             if current != previous or time.monotonic() - last >= 5:
-                publish(Path.home(), Path("/wire"), current)
+                publish(Path.home(), wire, current)
                 previous = current
                 last = time.monotonic()
         except OSError:

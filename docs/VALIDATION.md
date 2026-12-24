@@ -1,4 +1,9 @@
-# ForgeSlice 0.6.8 verification
+# ForgeSlice 0.6.9 verification
+
+- A disposable read-only container starts with no desktop or shared desktop service. A phone-sized browser requests Bambu setup, confirms the file access warning when needed, receives real Orca pixels, then disconnects. The test ages the readiness marker and checks that the desktop refreshes it. The separate Compose desktop is also exercised.
+- Mobile tests cover automatic startup, the shared access prompt, retry, switching to local discovery, timeout, busy status and reconnect. API tests cover authentication, origin, update locks, duplicate requests, launch failure, cleanup and stale markers. No real Bambu account or printer is used.
+
+## ForgeSlice 0.6.8 verification
 
 - Settings tests cover a 440 × 956 screen with a 62-point top inset, a 440 × 894 window below the system status bar and a screen without a bottom inset. They measure each tab’s tap area and the space after the last setting. Both browsers also check the tabs before and after a shorter window expands to the full screen height.
 - On an iPhone, open the updated app from the Home Screen in portrait. Check that the tabs reach the screen edge and that you can tap **Live** and **Library** after rotating back to portrait. Browser tests simulate the dimensions. They cannot verify how iOS launches an existing Home Screen icon.

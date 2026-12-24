@@ -29,6 +29,7 @@ from . import (
     bambu,
     connections,
     desktop_plugins,
+    desktop_runtime,
     extensions,
     manyfold,
     mesh,
@@ -202,6 +203,7 @@ async def lifespan(app):
         task.cancel()
         await asyncio.gather(task, alerts, update_task, refresh_library, return_exceptions=True)
         await bambu.disconnect_all()
+        await desktop_runtime.shutdown()
 
 
 app = FastAPI(
@@ -529,6 +531,16 @@ def remove_addon(key: str):
     return {"ok": True}
 
 
+@app.post("/api/studio/start")
+async def start_desktop(allow_shared: bool = False):
+    async with locks["studio-start"]:
+        if updates.locked():
+            return fail(409, "ForgeSlice is updating. Try again once it reconnects.")
+        if not studio.sessions:
+            await desktop_runtime.start(studio.ready, allow_shared=allow_shared)
+        return studio.status()
+
+
 @app.websocket("/api/studio/screen")
 async def studio_screen(ws: WebSocket):
     await studio.connect(ws, session_id(ws), updates.locked)
@@ -538,7 +550,7 @@ async def studio_screen(ws: WebSocket):
 def installed_plugins():
     if not studio.ready():
         return {"available": False}
-    return desktop_plugins.inventory(studio.WIRE)
+    return desktop_plugins.inventory(desktop_runtime.wire())
 
 
 @app.get("/api/studio/makerworld")

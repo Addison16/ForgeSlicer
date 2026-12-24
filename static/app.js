@@ -157,9 +157,10 @@ function report(e) {
   }
   toast(msg, true)
 }
-async function api(path, body, method) {
+async function api(path, body, method, signal) {
   const options = {
     method: method || (body === undefined ? 'GET' : 'POST'),
+    signal,
     headers: { 'X-ForgeSlice': '1' },
     cache: 'no-store',
   }
