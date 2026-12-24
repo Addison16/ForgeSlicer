@@ -109,6 +109,10 @@ class Mobile(unittest.TestCase):
         self.addCleanup(p.close)
         self.errors = []
         p.on("pageerror", lambda err: self.errors.append(str(err)))
+        self.pending = set()
+        p.on("request", lambda req: self.pending.add(req) if "/api/" in req.url else None)
+        p.on("requestfinished", lambda req: self.pending.discard(req))
+        p.on("requestfailed", lambda req: self.pending.discard(req))
         p.set_default_timeout(10000)
         if self._testMethodName.startswith("test_featured"):
             self.feed_calls = []
@@ -129,6 +133,18 @@ class Mobile(unittest.TestCase):
         self.p.locator(
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
+
+    def reload_settings(self):
+        """Reload between background requests. WebKit reports an interrupted one as a page error."""
+        self.act("pick-printer")  # Settings doesn't poll for updates behind an open sheet.
+        self.p.wait_for_selector("#sheet[open]")
+        for _ in range(200):
+            self.p.wait_for_timeout(50)
+            if not self.pending:
+                break
+        else:
+            self.fail("Requests did not settle")
+        self.p.reload()
 
     def test_bambu_add_and_control(self):
         p = self.p
@@ -212,7 +228,7 @@ class Mobile(unittest.TestCase):
         p.fill("[name=confirm_password]", phrase + "!")
         p.click("#password-form [type=submit]")
         p.wait_for_selector("#password-form", state="detached")
-        p.reload()
+        self.reload_settings()
         p.wait_for_selector(".workshop-password")
         other.reload()
         other.wait_for_selector("#login")
@@ -445,7 +461,7 @@ class Mobile(unittest.TestCase):
         )
         p.click("#catalog-form [value=save]")
         p.wait_for_selector('[data-action=connect-catalog]:has-text("Edit Manyfold")')
-        p.reload()
+        self.reload_settings()
         self.act("connect-catalog", "manyfold")
         self.assertEqual(p.locator("#catalog-form [name=url]").input_value(), address)
         self.assertEqual(p.locator("#catalog-form [name=auth]").input_value(), "keep")
@@ -974,7 +990,7 @@ class Mobile(unittest.TestCase):
         p.fill("#code-after", "END_PRINT\nM117 Done")
         p.click("#print-code [type=submit]")
         p.wait_for_selector('.code-button:has-text("Custom")')
-        p.reload()
+        self.reload_settings()
         p.wait_for_selector('.code-button:has-text("Custom")')
         p.click('nav a[href="#discover"]')
         self.act("sample", "axis")
