@@ -28,6 +28,7 @@
 | --- | --- |
 | **Library → Manyfold** | [Connect your catalog](docs/sources.md#connecting-your-own-library), browse the [saved list](docs/sources.md#browsing-manyfold), search and sort, then choose the STL or 3MF to import. |
 | **Prepare → Start & end G-code** | [Edit the commands](docs/orca.md#edit-start-and-end-g-code) for the selected printer. Inspect the final values and re-slice when the code changes. |
+| **Add printer → Bambu Lab printer** | [Find a Bambu printer on your network](docs/bambu.md), enter its access code and follow it on Live. |
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
@@ -94,7 +95,8 @@ This builds the app and an isolated printer simulator. The first build downloads
 
 - This release targets a single trusted workshop operator. The workshop password grants control of every configured printer. Keep the web app, Moonraker, cameras and credentials private. Use a private VPN for remote access. Preserve the data volume and keep backups confidential.
 - [STL and 3MF](docs/geometry.md) imports use one material per job. Choose a plate for multi-plate projects. Embedded scripts and multi-color assignments are excluded. Importing process settings requires your review. Unsupported modifiers require an exported STL. Uploaded models are limited to 80 MiB.
-- A printer must already have working SimpleAF macros, Moonraker and the expected Klipper objects. The server does not install firmware, change Cartographer calibration or sense the physical bed. A queued slice never starts a physical print on its own.
+- [Bambu Lab printers](docs/bambu.md) can be monitored and controlled on Live. Slice and send their prints in Orca desktop.
+- A K1 printer must already have working SimpleAF macros, Moonraker and the expected Klipper objects. The server does not install firmware, change Cartographer calibration or sense the physical bed. A queued slice never starts a physical print on its own.
 - Sites can require verification or change access. MakerWorld and private purchases use manual file import. Check license terms with the creator before selling prints.
 - An alert or camera view cannot guarantee a successful print. Treat displays of delivered G-code separately from actual print completion.
 

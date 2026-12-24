@@ -2,6 +2,8 @@
 
 Start with a printer that already works in Fluidd or Mainsail. ForgeSlice uses Moonraker for status, files and commands. It makes no changes to your printer firmware, macros, probe, bed mesh or Z offset. A stock printer using only the Creality network protocol needs a compatible Moonraker installation before this connection will work.
 
+For a Bambu Lab printer, see [Connect a Bambu Lab printer](bambu.md).
+
 ## Try the workflow without hardware
 
 The source tree includes a local Moonraker simulator. It holds one upload up to 128 MiB in memory, supplies a labeled synthetic camera image and tracks a simulated print. It never opens a connection to a printer or executes uploaded instructions.

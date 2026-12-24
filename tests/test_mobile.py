@@ -109,6 +109,10 @@ class Mobile(unittest.TestCase):
         self.addCleanup(p.close)
         self.errors = []
         p.on("pageerror", lambda err: self.errors.append(str(err)))
+        self.pending = set()
+        p.on("request", lambda req: self.pending.add(req) if "/api/" in req.url else None)
+        p.on("requestfinished", lambda req: self.pending.discard(req))
+        p.on("requestfailed", lambda req: self.pending.discard(req))
         p.set_default_timeout(10000)
         if self._testMethodName.startswith("test_featured"):
             self.feed_calls = []
@@ -129,6 +133,61 @@ class Mobile(unittest.TestCase):
         self.p.locator(
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
+
+    def reload_settings(self):
+        """Reload between background requests. WebKit reports an interrupted one as a page error."""
+        self.act("pick-printer")  # Settings doesn't poll for updates behind an open sheet.
+        self.p.wait_for_selector("#sheet[open]")
+        for _ in range(200):
+            self.p.wait_for_timeout(50)
+            if not self.pending:
+                break
+        else:
+            self.fail("Requests did not settle")
+        self.p.reload()
+
+    def test_bambu_add_and_control(self):
+        p = self.p
+        sim = subprocess.Popen(
+            [sys.executable, "-m", "tools.bambu_simulator"], cwd=ROOT, stdout=subprocess.PIPE, text=True
+        )
+        self.addCleanup(sim.stdout.close)
+        self.addCleanup(sim.wait, 10)
+        self.addCleanup(sim.kill)
+        self.assertIn("access code", sim.stdout.readline())
+        self.act("pick-printer")
+        self.act("bambu-find")
+        # Loopback is never scanned, so use the address form.
+        p.fill("#bambu-host [name=host]", "127.0.0.1")
+        p.click("#bambu-host [type=submit]")
+        p.wait_for_selector("#bambu")
+        self.assertIn("P1S", p.locator("#sheet h2").inner_text())
+        p.fill("#bambu [name=code]", "wrong123")
+        p.click("#bambu [type=submit]")
+        p.locator("#sheet .problem", has_text="Access code not accepted").wait_for()
+        p.fill("#bambu [name=code]", "12345678")
+        p.click("#bambu [type=submit]")
+        p.wait_for_selector('[data-action="control"][data-v="pause"]')
+        self.assertIn("Bambu Lab P1S", p.locator(".annotation").inner_text())
+        self.assertEqual(p.locator("#console-inline").count(), 0)
+        self.assertEqual(p.locator('[data-v="emergency_stop"]').count(), 0)
+        camera = p.locator("#camera")
+        camera.wait_for()
+        for _ in range(50):
+            if camera.evaluate("el => el.naturalWidth"):
+                break
+            p.wait_for_timeout(100)
+        else:
+            self.fail("No camera picture")
+        self.act("control", "pause")
+        p.wait_for_selector('[data-action="control"][data-v="resume"]')
+        self.act("speed")
+        self.act("bambu-speed", 3)
+        p.locator("#sensors", has_text="124%").wait_for()
+        # Slicing stays on SimpleAF machines.
+        p.goto(self.url + "/#prepare")
+        self.assertEqual(p.locator("#machine option", has_text="P1S").count(), 0)
+        self.assertEqual(self.errors, [])
 
     def test_password_setup_and_new_browser(self):
         p = self.p
@@ -169,7 +228,7 @@ class Mobile(unittest.TestCase):
         p.fill("[name=confirm_password]", phrase + "!")
         p.click("#password-form [type=submit]")
         p.wait_for_selector("#password-form", state="detached")
-        p.reload()
+        self.reload_settings()
         p.wait_for_selector(".workshop-password")
         other.reload()
         other.wait_for_selector("#login")
@@ -402,7 +461,7 @@ class Mobile(unittest.TestCase):
         )
         p.click("#catalog-form [value=save]")
         p.wait_for_selector('[data-action=connect-catalog]:has-text("Edit Manyfold")')
-        p.reload()
+        self.reload_settings()
         self.act("connect-catalog", "manyfold")
         self.assertEqual(p.locator("#catalog-form [name=url]").input_value(), address)
         self.assertEqual(p.locator("#catalog-form [name=auth]").input_value(), "keep")
@@ -1009,7 +1068,7 @@ class Mobile(unittest.TestCase):
         p.fill("#code-after", "END_PRINT\nM117 Done")
         p.click("#print-code [type=submit]")
         p.wait_for_selector('.code-button:has-text("Custom")')
-        p.reload()
+        self.reload_settings()
         p.wait_for_selector('.code-button:has-text("Custom")')
         p.click('nav a[href="#discover"]')
         self.act("sample", "axis")

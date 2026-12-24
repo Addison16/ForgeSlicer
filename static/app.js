@@ -1,5 +1,6 @@
 import { makerLink } from './plugin-guide.js'
 import { printerConsole } from './console.js'
+import { bambuPrinters, isBambu } from './bambu-printer.js'
 import { printCodeUI } from './print-code.js'
 import { manyfoldBrowser } from './manyfold.js'
 import { catalogConnections } from './connections.js'
@@ -99,6 +100,9 @@ let toastTimer,
 const find = (name, id) => db[name].find((x) => x.id === id)
 const printer = () => find('printers', selected)
 const machine = (id) => find('machines', id) || db.machines[0]
+const deviceName = (p) => (isBambu(p) ? p.model : machine(p.machine).name + ' · SimpleAF')
+// Prepare slices for SimpleAF machines only. Bambu prints go through Orca desktop.
+const slicerPrinters = () => db.printers.filter((p) => !isBambu(p))
 const defaults = () => Object.fromEntries(Object.entries(db.options).map(([k, v]) => [k, v.default]))
 const dOptions = () => ({ ...defaults(), ...draft.options })
 const navTo = (path) => {
@@ -722,7 +726,7 @@ async function usageForm(id) {
 }
 function startDraft(model, job) {
   if (!model) throw Error('Source model deleted. Import the original to slice again.')
-  const p = printer()
+  const p = slicerPrinters().find((x) => x.id === selected)
   draft = {
     model: model.id,
     spool: job?.spool || null,
@@ -816,7 +820,7 @@ function sliceSettings() {
   const ma = machine(draft.machine)
   return `<div class="panel pad">
   <label>Printer <select id="machine">
-    ${db.printers.length ? `<optgroup label="Connected profiles">${db.printers.map((p) => opt(p.id, p.name + ' · ' + machine(p.machine).name, draft.printer)).join('')}</optgroup>` : ''}
+    ${slicerPrinters().length ? `<optgroup label="Connected profiles">${slicerPrinters().map((p) => opt(p.id, p.name + ' · ' + machine(p.machine).name, draft.printer)).join('')}</optgroup>` : ''}
     <optgroup label="Slice without a printer">${db.machines.map((p) => opt(p.id, p.name + ' · SimpleAF', draft.printer ? '' : ma.id)).join('')}</optgroup></select></label>
     ${printCode.button(find('printers', draft.printer))}
     ${m.meta.plates.length > 1 ? `<label>Project plate<select id="plate">${m.meta.plates.map((p) => opt(p.id, p.name, draft.plate)).join('')}</select></label>` : ''}
@@ -1220,7 +1224,7 @@ function choosePrinter(id) {
   saveLS('printer', id)
   lastSense = 0
   status = null
-  if (route === 'prepare' && draft && printer()) {
+  if (route === 'prepare' && draft && printer() && !isBambu(printer())) {
     draft.machine = printer().machine
     draft.printer = id
     saveDraft()
@@ -1242,21 +1246,24 @@ function pickPrinter() {
       .map((p) =>
         btn(
           'choose-printer',
-          `<span class="grow">${esc(p.name)}<small>${machine(p.machine).name} · SimpleAF</small></span>${i(selected === p.id ? 'check' : 'chevron-right')}`,
+          `<span class="grow">${esc(p.name)}<small>${esc(deviceName(p))}</small></span>${i(selected === p.id ? 'check' : 'chevron-right')}`,
           'printer',
           'listbtn',
           p.id,
         ),
       )
-      .join('') + btn('add-printer', 'Add another printer', 'plus', 'wide') +
+      .join('') + btn('bambu-find', 'Add Bambu Lab printer', 'plus', 'wide') +
+      btn('add-printer', 'Add SimpleAF printer', 'plus', 'wide') +
       bambuButton(),
   )
 }
 function printerForm(id = '', mid = '') {
+  if (isBambu(find('printers', id))) return bambu.edit(find('printers', id))
   const p = find('printers', id) || { machine: mid || draft?.machine || 'k1max' }
   sheet(
     id ? 'Edit printer' : 'Add printer',
-    (id ? '' : bambuButton()) +
+    (id ? '' : btn('bambu-find', `<span class="grow">Bambu Lab printer<small>Find it on your network</small></span>${i('chevron-right')}`, 'search', 'listbtn') +
+      bambuButton()) +
     `<form id="printer" data-id="${id}">
     ${field('Printer name', 'name', p.name || machine(p.machine).name.replace('Creality ', ''), 'Workshop K1 Max', 'text', 'maxlength="60" required')}
     <label>SimpleAF machine<select name="machine">${db.machines.map((m) => opt(m.id, m.name, p.machine)).join('')}</select></label>
@@ -1295,16 +1302,16 @@ function live() {
     title('Live', p ? btn('edit-printer', 'Configure', 'settings-2', 'compact', p.id) : '') +
     (p
       ? `<div class="studio"><div class="stage"><div id="feed" class="feed"></div><div class="headline minor"><h2>${esc(p.name)}</h2>${btn('pick-printer', 'Switch', 'chevron-down', 'link reverse')}</div>
-    <p class="annotation">${machine(p.machine).name} · SimpleAF</p><div id="display-message"></div><div id="console"></div></div>
+    <p class="annotation">${esc(deviceName(p))}</p><div id="display-message"></div><div id="console"></div></div>
     <div id="sensors">${spinner}</div></div>`
       : empty(
           'radio',
-          'Connect your K1',
-          'Add a SimpleAF printer to see its camera, temperatures and job progress.',
+          'Connect your printer',
+          'Add a Bambu Lab or SimpleAF printer to see its camera, temperatures and job progress.',
           btn('add-printer', 'Add printer', 'plus', 'primary'),
         ))
   if (p) {
-    consoleView.mount(p)
+    if (!isBambu(p)) consoleView.mount(p)
     if (status?.id === p.id) drawStatus()
     lastSense = 0
     sense()
@@ -1333,7 +1340,7 @@ function feed(force = false) {
   el.dataset.key = key
   if (!status.camera) {
     setCameraFull(false)
-    el.innerHTML = `<div>${i('video-off', 30)}<p>Camera unavailable</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
+    el.innerHTML = `<div>${i('video-off', 30)}<p>${isBambu(p) && status.online ? 'Turn on LAN live view in the printer’s settings' : 'Camera unavailable'}</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
     return
   }
   el.innerHTML = `<img id="camera" alt="Live printer camera"><span class="livepill">${liveStream ? 'LIVE' : 'STILLS'}</span>
@@ -1366,6 +1373,8 @@ function drawStatus() {
   feed()
   $('#display-message').textContent = s.display || ''
   const active = ['printing', 'paused'].includes(s.state)
+  const bambuDevice = isBambu(printer())
+  const controls = active && s.controls !== false
   const temp = (v, target) =>
     v == null ? '–' : Math.round(v) + '°' + (target ? ' / ' + Math.round(target) + '°' : '')
   const file = db.jobs.find((j) => j.history.some((h) => h.filename === s.filename))?.title || s.filename
@@ -1374,20 +1383,19 @@ function drawStatus() {
     ${s.monitor?.message ? note(esc(s.monitor.message), 'eye', s.monitor.alert ? 'warn' : '') : ''}
     ${s.monitor?.delivery_error ? note(esc(s.monitor.delivery_error), 'bell', 'warn') : ''}
     ${s.message ? note(esc(s.message), 'info', s.online ? '' : 'warn') : ''}
-    ${file ? `<h3 class="filename">${esc(file)}</h3>${progress(s.progress * 100)}<div class="below"><strong>${Math.round(s.progress * 100)}%</strong><span>${s.layer ? 'Layer ' + s.layer + (s.layers ? ' / ' + s.layers : '') : duration(s.elapsed)}</span><span>${s.eta != null ? duration(s.eta) + ' left' : ''}</span></div>` : ''}
-    ${active ? `<div class="row equal gap">${s.state === 'paused' ? btn('control', 'Resume', 'play', 'primary', 'resume') : btn('control', 'Pause', 'pause', '', 'pause')}${btn('control', 'Cancel', 'square', 'danger', 'cancel')}</div>` : ''}
+    ${file ? `<h3 class="filename">${esc(file)}</h3>${progress(s.progress * 100)}<div class="below"><strong>${Math.round(s.progress * 100)}%</strong><span>${s.layer ? 'Layer ' + s.layer + (s.layers ? ' / ' + s.layers : '') : s.elapsed != null ? duration(s.elapsed) : ''}</span><span>${s.eta != null ? duration(s.eta) + ' left' : ''}</span></div>` : ''}
+    ${controls ? `<div class="row equal gap">${s.state === 'paused' ? btn('control', 'Resume', 'play', 'primary', 'resume') : btn('control', 'Pause', 'pause', '', 'pause')}${btn('control', 'Cancel', 'square', 'danger', 'cancel')}</div>` : ''}
     </section>
     ${
       s.online
-        ? `<div class="stats">${stat('thermometer', 'Nozzle', temp(s.nozzle, s.nozzle_target)) + stat('layers', 'Bed', temp(s.bed, s.bed_target)) + stat('box', 'Chamber', temp(s.chamber))}</div>
+        ? `<div class="stats${s.nozzles ? ' dual' : ''}">${(s.nozzles ? ['left', 'right'].map((side) => stat('thermometer', side === 'left' ? 'Left nozzle' : 'Right nozzle', temp(s.nozzles[side].now, s.nozzles[side].target))).join('') : stat('thermometer', 'Nozzle', temp(s.nozzle, s.nozzle_target))) + stat('layers', 'Bed', temp(s.bed, s.bed_target)) + stat('box', 'Chamber', temp(s.chamber))}</div>
     <div class="panel pad">${pairs([
       ['Fan', s.fan + '%'],
       ['Speed', s.speed + '%'],
-      ['Elapsed', duration(s.elapsed)],
-      ['In printer queue', s.queue],
+      ...(bambuDevice ? [] : [['Elapsed', duration(s.elapsed)], ['In printer queue', s.queue]]),
     ])}
-    <div class="row equal gap">${s.light !== null ? btn('light', s.light ? 'Light off' : 'Light on', 'lightbulb') : ''}${active ? btn('speed', 'Speed', 'gauge') : ''}</div></div>
-    ${btn('control', 'Emergency stop', 'octagon-alert', 'wide danger', 'emergency_stop')}`
+    <div class="row equal gap">${s.light !== null ? btn('light', s.light ? 'Light off' : 'Light on', 'lightbulb') : ''}${controls ? btn('speed', 'Speed', 'gauge') : ''}</div></div>
+    ${bambuDevice ? btn('bambu-account', 'Send prints from Orca', 'monitor', 'wide') : btn('control', 'Emergency stop', 'octagon-alert', 'wide danger', 'emergency_stop')}`
         : ''
     }`
 }
@@ -1442,7 +1450,7 @@ function settings() {
   page.innerHTML =
     title('Settings', ib('back', 'x', 'Close settings')) +
     `<div class="settingsgrid"><div>${passwordButton()}<div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
-    <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a SimpleAF printer', 'printer', 'listbtn')}${bambuButton()}</section>
+    <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a printer', 'printer', 'listbtn')}${bambuButton()}</section>
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
     <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}</section>
     <div id="systems">${studio.summary()}</div>
@@ -1514,6 +1522,15 @@ const featured = featuredModels({
   openModel: openRemote, nex, toast, report,
 })
 const consoleView = printerConsole({ $, api, btn, ib, i, esc, sheet, report })
+const bambu = bambuPrinters({
+  $, api, btn, esc, field, find: (id) => find('printers', id), formBtn, group, i, note, sheet, spinner, control,
+  saved: async (p) => {
+    await refresh()
+    choosePrinter(p.id)
+    close()
+    navTo('live')
+  },
+})
 const printCode = printCodeUI({
   $, api, btn, esc, find, formBtn, group, i, note, sheet, consoleView, current: () => db,
   saved: (updated, visible) => {
@@ -1724,8 +1741,9 @@ const actions = {
   'edit-printer': (v) => printerForm(v),
   'del-printer': (v) => confirmDelete('printers', v, 'printer connection'),
   light: () => control('light', { on: !status.light }),
+  ...bambu.actions,
   speed: () =>
-    sheet(
+    isBambu(printer()) ? bambu.speed(status) : sheet(
       'Print speed',
       `<form id="speed">${field('Speed multiplier · %', 'percent', status.speed, '', 'number', 'min="10" max="150" required')}<p>Adjust within the verified limits of your material and machine.</p>${formBtn('Apply speed')}</form>`,
     ),
@@ -1849,6 +1867,12 @@ document.addEventListener('submit', (e) => {
         break
       case 'print-code':
         await printCode.submit(form, body)
+        break
+      case 'bambu':
+        await bambu.submit(form, body)
+        break
+      case 'bambu-host':
+        await bambu.lookup(body.host)
         break
       case 'printer': {
         if (!body.api_key && !body.clear) delete body.api_key

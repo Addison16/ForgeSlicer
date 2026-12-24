@@ -2416,3 +2416,4 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
   .studio-screen:not(.typing):has(#desk-coach:not(:empty)) > :last-child .studio-bar {grid-column: 1}
   .coach-controls {flex-wrap: wrap}
 }
+.stats.dual { grid-template-columns: repeat(2, 1fr) }

@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from . import orca, store, studio
+from . import bambu, orca, store, studio
 from .printer import Printer
 
 API = "https://api.github.com/repos/OrcaSlicer/OrcaSlicer/releases/latest"
@@ -192,7 +192,7 @@ async def idle():
     try:
         async with asyncio.timeout(35):
             for config in store.records("printers"):
-                if not (await Printer(config).status())["ready"]:
+                if not (await bambu.client(config, Printer).status())["ready"]:
                     return False
     except Exception:
         return False
