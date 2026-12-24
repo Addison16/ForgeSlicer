@@ -652,7 +652,9 @@ class Mobile(unittest.TestCase):
         chooser.value.set_files(ROOT / "samples/axis.stl")
         p.wait_for_selector("#slice-form")
         self.act("pick-printer")
-        self.act("plugin-help", "bambu")
+        self.act("bambu-account")
+        p.wait_for_selector("#sheet:has-text('Desktop offline')")
+        p.locator("#sheet summary").click()
         p.wait_for_selector(".plug-switch")
         self.assertIn("Enable Bambu network plug-in", p.locator(".plug-steps").inner_text())
         self.act("plugin-help", "bamboo")
@@ -661,26 +663,10 @@ class Mobile(unittest.TestCase):
         self.assertTrue(p.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth"))
         self.assertFalse(self.errors)
 
-    def test_plugin_connected_guide(self):
+    def mock_studio(self, info):
         p = self.p
         p.route("**/api/updates", lambda r: r.fulfill(json={"studio": True}))
-        p.route(
-            "**/api/studio/plugins",
-            lambda r: r.fulfill(
-                json={
-                    "available": True,
-                    "network_library": True,
-                    "plugins": [
-                        {
-                            "plugin_name": "<b>Tab</b>",
-                            "installed_from": "cloud",
-                            "installed_version": "1.2",
-                            "enabled": True,
-                        }
-                    ],
-                }
-            ),
-        )
+        p.route("**/api/studio/plugins", lambda r: r.fulfill(json=info))
         p.route(
             "**/static/novnc/core/rfb.js",
             lambda r: r.fulfill(
@@ -688,13 +674,105 @@ class Mobile(unittest.TestCase):
                 body="""
             export default class RFB {
               constructor() {window.connections=(window.connections||0)+1;window.keys=[]}
-              addEventListener(name,f){if(name==='connect')f()}
+              addEventListener(name,f){if(name==='connect')f();else window.dropDesktop=f}
               sendKey(...args){window.keys.push(args)}
               disconnect(){}
             }
         """,
             ),
         )
+
+    def test_plugin_bambu_account(self):
+        p = self.p
+        info = {"available": True, "network_library": True, "plugins": [], "bambu_hint": "home"}
+        self.mock_studio(info)
+        self.act("settings")
+        self.act("bambu-account")
+        p.wait_for_selector('#desk-surface[data-focus="account"]')
+        self.assertIn("Bambu Cloud → Login", p.locator("#desk-coach").inner_text())
+        self.assertFalse(p.locator("#sheet[open],#printer").count())
+        self.assertEqual(p.evaluate("keys"), [])
+        self.act("zoom")
+        self.assertEqual(p.locator("#desk-surface").get_attribute("data-focus"), "")
+        info["dialog"] = "login"
+        p.wait_for_selector('#desk-surface[data-focus="login"]')
+        for w, h in ((320, 640), (390, 844), (568, 320), (844, 390)):
+            p.set_viewport_size({"width": w, "height": h})
+            p.wait_for_function("""() => {
+              const box=document.querySelector('#desk-surface').getBoundingClientRect()
+              const view=document.querySelector('#desktop-view').getBoundingClientRect()
+              return view.height >= 120 && Math.abs(box.left + box.width / 2 - (view.left+view.width/2)) < 2
+                && [...document.querySelectorAll('.studio-bar,#desk-coach,.studio-screen')].every(
+                  bar => bar.scrollWidth <= bar.clientWidth && bar.getBoundingClientRect().right <= innerWidth)
+            }""")
+        p.set_viewport_size({"width": 390, "height": 844})
+        p.focus("#desk-type")
+        p.evaluate("""() => {
+            Object.defineProperty(visualViewport, 'height', {value: 450, configurable: true})
+            visualViewport.dispatchEvent(new Event('resize'))
+        }""")
+        self.assertLessEqual(p.locator('#desk-type').evaluate("el => el.getBoundingClientRect().bottom"), 450)
+        self.assertFalse(p.is_visible("#desk-coach"))
+        p.fill("#desk-type", "Test+7!\u00e9")
+        self.assertEqual(p.input_value("#desk-type"), "")
+        self.assertEqual(p.evaluate("String.fromCodePoint(...keys.map(k=>k[0]))"), "Test+7!\u00e9")
+        self.assertNotIn("Test+7!", p.evaluate("JSON.stringify([localStorage,sessionStorage])"))
+        p.evaluate("""() => {
+            delete visualViewport.height
+            visualViewport.dispatchEvent(new Event('resize'))
+        }""")
+        del info["dialog"]
+        p.wait_for_selector('#desk-surface[data-focus="account"]')
+        self.act("bambu-step", "device")
+        self.assertIn("Device", p.locator("#desk-coach").inner_text())
+        self.assertEqual(p.locator("#desk-surface").get_attribute("data-focus"), "")
+        self.act("guide-end")
+        self.assertEqual(p.locator("#desk-coach").inner_text(), "")
+        self.assertFalse(self.errors)
+
+    def test_plugin_bambu_first_setup_and_reconnect(self):
+        p = self.p
+        info = {"available": True, "plugins": [], "bambu_hint": "stealth"}
+        self.mock_studio(info)
+        self.act("pick-printer")
+        self.act("bambu-account")
+        p.wait_for_selector('#desk-coach:has-text("Stealth mode")')
+        self.act("guide-key", "prefs")
+        self.assertEqual(
+            p.evaluate("keys"),
+            [[65507, "ControlLeft", True], [112, "KeyP"], [65507, "ControlLeft", False]],
+        )
+        info.update(bambu_hint="panel", dialog="preferences")
+        p.wait_for_selector('#desk-coach:has-text("Hide login side panel")')
+        self.assertEqual(p.locator("#desk-surface").get_attribute("data-focus"), "preferences")
+        info.update(bambu_hint="network", network_library=True)
+        del info["dialog"]
+        p.wait_for_selector('#desk-coach:has-text("install link")')
+        p.evaluate("window.dropDesktop()")
+        self.assertTrue(p.is_disabled("#desk-type"))
+        info.update(bambu_hint="home")
+        self.act("connect-studio")
+        p.wait_for_selector('#desk-coach:has-text("Bambu Cloud → Login")')
+        self.assertEqual(p.evaluate("connections"), 2)
+        self.assertEqual(p.evaluate("keys"), [])
+        self.act("plugin-help", "bambu")
+        self.act("connect-studio", "bambu")
+        p.wait_for_selector('#desk-surface[data-focus="account"]')
+        self.assertEqual(p.evaluate("connections"), 2)
+        self.assertFalse(self.errors)
+
+    def test_plugin_connected_guide(self):
+        p = self.p
+        self.mock_studio({
+            "available": True,
+            "network_library": True,
+            "plugins": [{
+                "plugin_name": "<b>Tab</b>",
+                "installed_from": "cloud",
+                "installed_version": "1.2",
+                "enabled": True,
+            }],
+        })
         p.fill("#search input", "https://makerworld.com/en/models/234567-sample?ref=private")
         p.click("#search button")
         self.act("connect-studio", "browse")
@@ -716,8 +794,8 @@ class Mobile(unittest.TestCase):
         self.act("guide-step", "1")
         self.assertIn("Activate", p.locator("#desk-coach").inner_text())
         self.act("studio")
-        self.act("plugin-help", "bambu")
-        self.act("connect-studio", "bambu")
+        self.act("bambu-account")
+        self.act("bambu-step", "setup")
         self.act("guide-key", "prefs")
         self.assertEqual(
             p.evaluate("keys"),
