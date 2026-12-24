@@ -1,4 +1,9 @@
-# ForgeSlice 0.6.6 verification
+# ForgeSlice 0.6.8 verification
+
+- Settings tests cover a 440 × 956 screen with a 62-point top inset, a 440 × 894 window below the system status bar and a screen without a bottom inset. They measure each tab’s tap area and the space after the last setting. Both browsers also check the tabs before and after a shorter window expands to the full screen height.
+- On an iPhone, open the updated app from the Home Screen in portrait. Check that the tabs reach the screen edge and that you can tap **Live** and **Library** after rotating back to portrait. Browser tests simulate the dimensions. They cannot verify how iOS launches an existing Home Screen icon.
+
+## ForgeSlice 0.6.6 verification
 
 - Mobile tests cover the Settings and printer picker shortcuts, an existing network library, first-time setup, Stealth mode, a hidden login panel, offline help, a canceled login, reconnecting and switching guides. A simulated desktop checks key forwarding, temporary keyboard input, portrait and landscape framing and a reduced viewport while typing.
 - API tests exercise the desktop snapshot with private machine data, invalid settings, file links, pipes, large files and unexpected window titles. Only recognized setup and dialog labels pass through.
