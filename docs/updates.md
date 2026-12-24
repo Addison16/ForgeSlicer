@@ -76,9 +76,9 @@ The desktop runs as an unprivileged user with its own home, network and temporar
 
 ### Checking an installation
 
-The **?** in the desktop toolbar opens the same setup panel without disconnecting. Use **Next** and **Previous** as you work and **×** to hide a guide. Its steps are manual. **On this desktop → Refresh** reads installed package records for all accounts sharing that desktop, including local packages. In **Plugins**, Orca’s own **Refresh** checks cloud subscriptions. A package can be subscribed but absent from the desktop until you activate it.
+The **?** in the desktop toolbar opens the same setup panel without disconnecting. Use **Next** and **Previous** for manual guides or the named steps in Bambu setup. Tap **×** to hide a guide. **On this desktop → Refresh** reads installed package records for all accounts sharing that desktop, including local packages. In **Plugins**, Orca’s own **Refresh** checks cloud subscriptions. A package can be subscribed but absent from the desktop until you activate it.
 
-The studio service reads Orca 2.5 installation records every five seconds. It shares only a limited list of names, versions, source types and saved auto-load flags, plus a flag for a Bambu network library file. It ignores old snapshots after 30 seconds. No desktop home mount or sign-in credentials are needed by the web service. Check **Plugins → Diagnostics** for runtime errors and **Device** for a printer connection. Update both images if records stay unavailable.
+The studio service checks Orca 2.5 installation records every five seconds and publishes a fresh snapshot when the Login or Preferences dialog changes. The snapshot includes plug-in names, versions, source types, saved auto-load flags and the presence of a Bambu network library. Studio also reads local preferences to identify the next Bambu setup step and checks for those two standard English dialog titles. Only fixed step and dialog labels reach the web service. The snapshot excludes the preferences file, account details, printer addresses and access codes. Snapshots expire after 30 seconds. Check **Plugins → Diagnostics** for runtime errors and **Device** for a printer connection. Update both images if records stay unavailable.
 
 ### MakerWorld
 
@@ -90,11 +90,16 @@ The studio service reads Orca 2.5 installation records every five seconds. It sh
 
 ### Bambu Lab
 
-Open the printer picker or **Settings → Orca desktop → Bambu Lab**. Use one integration at a time. The **Preferences** button sends Orca’s default Linux Ctrl+P shortcut. Focus the main window first. If you changed the shortcut, open Preferences from the menu.
+Tap **Settings → Printers → Bambu Lab account** or choose **Bambu Lab account** in the printer picker. This opens the shared Orca desktop. The built-in option needs a Bambu account only. If the desktop is offline, leave the sheet open while it starts, then tap **Open Bambu sign-in**.
 
-1. **Orca built-in** · Go to **Preferences → Online → Enable Bambu network plug-in**. Follow any download prompt there or on Home. Review the vendor terms in Orca.
-2. **Hub subscription** · If you specifically chose [Persano’s Bamboo Network Plugin](https://github.com/persano/bamboo-network-plugin), it is an independent third-party alternative. Check the author, read the permissions and use **Plugins → Refresh → Activate**. Follow the publisher’s restart instructions. Save work before quitting Orca. With the standard Compose restart policy you can reconnect after studio restarts. Disconnecting alone leaves Orca running.
-3. **Printer sign-in** · For either cloud workflow, turn on **Preferences → Online → Cloud Providers → Enable Bambu Cloud**. Check that Stealth mode is off if the control is disabled. Return to Home, sign in with Bambu separately and select the intended printer in **Device**. Verify the correct printer and print profile in Orca before sending. Account support and available functions vary by plug-in, printer and firmware. Keep Bambu credentials in the desktop. The ForgeSlice SimpleAF form and mobile queue use Moonraker.
+1. **Setup appears only when needed.** Finish Orca’s setup wizard if it appears. Tap **Preferences** with the main window active, then choose **Online → Enable Bambu Cloud**. Close Preferences. Allow a few seconds for the account view to appear or tap **Account**. If the login is hidden, check **Hide login side panel** and **Stealth mode**. Turning off Stealth mode allows cloud access.
+2. **Sign in.** Tap the Home tab, expand **Bambu Cloud** and tap **Login**. Use the install link there if Orca requests the network plug-in. Tap **Fit** to see a download prompt or an off-center dialog. Check the terms before installing. To install manually, use **Preferences → Online → Enable Bambu network plug-in**. If Orca asks to restart, save your work, quit and tap **Reconnect** after studio restarts.
+3. **Use your phone keyboard.** Check that the window is for Bambu. Tap a field in Orca, then type or paste into the masked box at the bottom. Finish any verification in Orca. The phone sends keystrokes through the existing desktop connection. Use a private HTTPS connection or VPN. The shared desktop can stay signed in after disconnecting, so sign out in Orca before handing it to someone else.
+4. **Choose the printer.** If you see your Bambu account name, tap **Printer**. Select the matching printer profile in **Prepare**, then verify the printer and status in **Device**. Bambu printing stays in Orca. The mobile queue uses SimpleAF.
+
+**View controls.** The account view magnifies the left side of Home. ForgeSlice centers the standard Login and Preferences windows when detected. **Zoom login** centers a login window manually. **Fit** restores the full desktop. If detection is unavailable, use the step buttons. They change the view without clicking inside Orca. Closing a login window does not confirm sign-in.
+
+**Already using a Hub plug-in?** Use one network integration at a time. From the Bambu guide’s **? → Setup help and Hub subscriptions → Hub subscription**, review the publisher and follow the existing activation guide. An OrcaCloud subscription is separate from Bambu Cloud sign-in.
 
 ## Mobile add-ons
 

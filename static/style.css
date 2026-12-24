@@ -1987,8 +1987,33 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 .studio-bar {display:flex;align-items:center;padding:5px;gap:5px;font-size:14px;font-weight:700}
 .studio-bar button {flex:none;padding:0 9px;min-height:44px;min-width:44px}
 .studio-bar input {height:44px;min-width:0;flex:1;padding:8px}
-#desktop-view {overflow:hidden;min-width:0;touch-action:none}
+#desktop-view {overflow:hidden;overflow:clip;min-width:0;touch-action:none;container-type:size}
+#desk-surface {width:100%;height:100%}
+/* Scale the live 1360 × 864 desktop, preserving noVNC's pointer mapping.
+   Home uses a 220 px left rail. The Login dialog is centered and up to 650 px wide. */
+#desk-surface[data-focus="account"] {
+  width: max(100%, min(1360px, 400%, 330cqh));
+  height: auto;
+  aspect-ratio: 1360 / 864;
+}
+#desk-surface:is([data-focus="login"],[data-focus="preferences"]) {
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 200%;
+}
+#desk-surface[data-focus="preferences"] {width:160%}
 #desktop-view canvas {max-width:none}
+.bambu-controls {display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.bambu-controls .compact {flex:1 0 auto;padding:4px 8px;min-height:44px;font-size:13px}
+.bambu-controls button:last-child {background:var(--orange);color:var(--bg)}
+#desk-coach:has(.bambu-controls) .coach-controls button {min-width:40px;min-height:38px;height:38px}
+.studio-bar #desk-type {font-size:16px}
+.studio-screen.typing #desk-coach {display:none}
+@media (max-width:360px) {
+  .studio-bar #desk-type {padding-inline:5px}
+  .studio-bar:has(#desk-type) button {padding-inline:6px}
+}
 .desk-error {margin:10vh auto;padding:16px;max-width:400px;text-align:center}
 
 /* Plate exchange and selective process import */
@@ -2384,10 +2409,10 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 .coach-text {font-size: 14px; line-height: 1.5; overflow-wrap: anywhere}
 .coach-text button {margin: 4px 0 0 5px; color: var(--orange)}
 @media (orientation: landscape) and (max-height: 550px) {
-  .studio-screen:has(#desk-coach:not(:empty)) {grid-template-columns: minmax(0, 1fr) min(32vw, 270px); grid-template-rows: auto minmax(0, 1fr) auto}
-  .studio-screen:has(#desk-coach:not(:empty)) > :last-child {display: contents}
-  .studio-screen:has(#desk-coach:not(:empty)) > .studio-bar {grid-column: 1 / -1}
+  .studio-screen:not(.typing):has(#desk-coach:not(:empty)) {grid-template-columns: minmax(0, 1fr) min(32vw, 270px); grid-template-rows: auto minmax(0, 1fr) auto}
+  .studio-screen:not(.typing):has(#desk-coach:not(:empty)) > :last-child {display: contents}
+  .studio-screen:not(.typing):has(#desk-coach:not(:empty)) > .studio-bar {grid-column: 1 / -1}
   #desk-coach:not(:empty) {grid-area: 2 / 2 / 4 / 3; max-height: none; min-height: 0}
-  .studio-screen:has(#desk-coach:not(:empty)) > :last-child .studio-bar {grid-column: 1}
+  .studio-screen:not(.typing):has(#desk-coach:not(:empty)) > :last-child .studio-bar {grid-column: 1}
   .coach-controls {flex-wrap: wrap}
 }

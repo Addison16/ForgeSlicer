@@ -6,7 +6,7 @@ const cloud = [
 const permissions = 'Review permissions. Wait for Activated, then expand the row and check that the feature is enabled.'
 const restart = 'Save your work and quit Orca. Once the desktop restarts, tap Reconnect.'
 const online = ['Show Bambu Cloud', 'With the main Orca window focused, open Preferences → Online. Under Cloud Providers, tick Enable Bambu Cloud.', 'prefs']
-const signIn = ['Connect your printer', 'On Home, sign in to Bambu Cloud separately. Select your printer under Device and verify its name and status before printing.']
+const signIn = ['Connect your printer', 'On Home, expand Bambu Cloud and tap Login. Choose your Bambu profile in Prepare, then check the printer name and status in Device.']
 const steps = {
   cloud: [...cloud,
     ['Download & activate', 'Tick Activate beside a trusted plug-in. Orca installs it for you. ' + permissions],
@@ -17,9 +17,8 @@ const steps = {
     ['Browse in Orca', 'Open the MakerWorld tab. If it needs a restart, save and quit Orca, then reconnect. Open downloaded 3MF files with File → Open.'],
   ],
   bambu: [
-    ['Use Orca’s network plug-in', 'Focus the main Orca window. Open Preferences → Online, then scroll to Enable Bambu network plug-in. Accept the download if prompted.', 'prefs'],
     online,
-    ['Check Home', 'If Home offers to install the Bambu network plug-in, follow that prompt. Restart if asked. Save your work before quitting Orca.'],
+    ['Check the network plug-in', 'If Home offers an install link under Bambu Cloud, review it in Orca. You can also use Preferences → Online → Enable Bambu network plug-in.'],
     signIn,
   ],
   bamboo: [...cloud,
@@ -104,18 +103,18 @@ export function pluginGuide(ui, menu, hub) {
     return `<div class="plug-group">
       ${menu('plugin-help', 'cloud-download', titles.cloud, 'Refresh, install and activate', 'cloud')}
       ${menu('plugin-help', 'box', 'MakerWorld', 'Browse models inside Orca or on your phone', 'maker')}
-      ${menu('plugin-help', 'printer', 'Bambu Lab', 'Network plug-in and printer sign-in', 'bambu')}
+      ${menu('bambu-account', 'user-round', 'Bambu Lab account', 'Sign in and choose a printer in Orca')}
     </div>`
   }
   function content(key, ready, term) {
     const action = ready
-      ? btn('connect-studio', key ? 'Guide me in Orca' : $('#desktop-view') ? 'Return to desktop' : 'Open desktop', 'monitor', 'wide primary', key)
+      ? btn('connect-studio', key === 'bambu' ? 'Open Bambu sign-in' : key ? 'Guide me in Orca' : $('#desktop-view') ? 'Return to desktop' : 'Open desktop', 'monitor', 'wide primary', key)
       : note('Desktop offline. Checking automatically while this stays open.', 'monitor') +
         btn('plugin-help', 'Check again', 'refresh-cw', 'wide', key)
     const start = key === 'maker' ? makerActions(term) + '<h3>Inside Orca</h3>' +
       (ready ? btn('connect-studio', handoff(term) ? 'Search in Orca' : 'Use installed tab', 'search', 'wide', 'browse') : '') :
       key === 'bambu' || key === 'bamboo'
-        ? `<p>Use one network integration at a time. Bambu printers stay in Orca’s Device tab. Your SimpleAF queue is unchanged.</p>
+        ? `<p>Orca handles Bambu sign-in and printing. Use one network plug-in at a time. The built-in option needs no OrcaCloud subscription.</p>
            <div class="plug-switch">${['bambu','bamboo'].map(id => btn('plugin-help', id === 'bambu' ? 'Orca built-in' : 'Hub subscription', '', id === key ? 'selected' : '', id, 'aria-pressed="' + (key === id) + '"')).join('')}</div>` : ''
     const setup = key
       ? `<ol class="plug-steps">${sequence(key).map(([title, text]) =>
@@ -131,6 +130,10 @@ export function pluginGuide(ui, menu, hub) {
       ? `<div class="plug-stock"><div class="row"><h3 class="grow">On this desktop</h3>${ib('plugin-refresh', 'refresh-cw', 'Refresh installed list')}</div>
          <div id="plugin-list" aria-live="polite"><small>Reading install records…</small></div></div>`
       : '<p>If the desktop stays offline, start the studio service from your Docker project folder.</p><pre class="setup-line">docker compose up -d --no-deps --no-build --pull never studio</pre>'
+    if (key === 'bambu') return action +
+      (ready ? '<p>Use a private connection. Your Orca desktop stays signed in after you disconnect.</p>' : installed) +
+      '<details><summary>Setup help and Hub subscriptions</summary>' + start + setup + '</details>' +
+      btn('plugin-help', 'All plug-ins', 'arrow-left', 'wide')
     return start + action + setup + extra + installed +
       (key === 'bambu' || key === 'bamboo' ? '' : external(hub, 'OrcaCloud Plugin Hub')) +
       (key ? btn('plugin-help', 'All plug-ins', 'arrow-left', 'wide') :

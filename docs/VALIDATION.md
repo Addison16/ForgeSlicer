@@ -1,4 +1,10 @@
-# ForgeSlice 0.6.5 verification
+# ForgeSlice 0.6.6 verification
+
+- Mobile tests cover the Settings and printer picker shortcuts, an existing network library, first-time setup, Stealth mode, a hidden login panel, offline help, a canceled login, reconnecting and switching guides. A simulated desktop checks key forwarding, temporary keyboard input, portrait and landscape framing and a reduced viewport while typing.
+- API tests exercise the desktop snapshot with private machine data, invalid settings, file links, pipes, large files and unexpected window titles. Only recognized setup and dialog labels pass through.
+- A live check still requires the operator’s Bambu login and printer. On an updated web and studio pair, follow the [Bambu setup steps](updates.md#bambu-lab), check the correct device in Orca, disconnect, reconnect and confirm the expected account. No print is needed.
+
+## ForgeSlice 0.6.5 verification
 
 - Mobile tests cover the MakerWorld search link, a pasted model, phone file import, separate Bambu setup paths, missing desktops and plug-in review. A mock remote keyboard checks model ID transfer, Linux Preferences, file picker input, switching guides within one connection and mobile layout in both orientations.
 - API checks cover authentication, stale or malformed records, file links and pipes, unexpected metadata, fixed download origin, mismatched digests, download size, duplicate copies and the offline case. Tests use a harmless fixture for the download.
