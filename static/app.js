@@ -1340,7 +1340,7 @@ function feed(force = false) {
   el.dataset.key = key
   if (!status.camera) {
     setCameraFull(false)
-    el.innerHTML = `<div>${i('video-off', 30)}<p>${isBambu(p) && status.online ? 'This model’s camera needs a video gateway' : 'Camera unavailable'}</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
+    el.innerHTML = `<div>${i('video-off', 30)}<p>${isBambu(p) && status.online ? 'Turn on LAN live view in the printer’s settings' : 'Camera unavailable'}</p>${btn('edit-printer', 'Camera settings', 'settings-2', 'compact', p.id)}</div>`
     return
   }
   el.innerHTML = `<img id="camera" alt="Live printer camera"><span class="livepill">${liveStream ? 'LIVE' : 'STILLS'}</span>

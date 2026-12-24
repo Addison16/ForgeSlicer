@@ -14,3 +14,7 @@ noVNC 1.7.0 sources and license are at https://github.com/novnc/noVNC/tree/v1.7.
 and /srv/forgeslice/static/novnc. Manrope and Lucide notices are in
 /srv/forgeslice/static/fonts/OFL.txt and /srv/forgeslice/static/LICENSE-Lucide.txt.
 See /usr/share/doc for Ubuntu package copyright notices.
+
+PyAV (BSD-3-Clause) decodes Bambu RTSP cameras. Its wheel bundles FFmpeg with the
+GPL x264 and x265 libraries. See https://github.com/PyAV-Org/PyAV for sources and
+build scripts, https://ffmpeg.org/legal.html and the notices in the installed package.
