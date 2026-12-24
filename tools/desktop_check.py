@@ -1,8 +1,10 @@
-"""CI only. Exercise the real desktop in an isolated, empty Compose project."""
+"""CI only. Exercise real desktops with disposable Compose and standalone storage."""
 
+import os
 import secrets
 import subprocess
 import time
+from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -11,6 +13,82 @@ def compose(*args):
     return subprocess.check_output(
         ["docker", "compose", "--profile", "studio", *args], text=True
     ).strip()
+
+
+def expect_pixels(page):
+    page.wait_for_function(
+        """() => {
+      const canvas=document.querySelector('#desktop-view canvas')
+      if (!canvas || canvas.width < 1000) return false
+      const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data
+      const colors=new Set()
+      for(let j=0;j<pixels.length;j+=112)colors.add(pixels[j])
+      return colors.size > 12
+    }""",
+        timeout=30000,
+    )
+
+
+def standalone(browser):
+    password = secrets.token_urlsafe(24)
+    container = subprocess.check_output(
+        [
+            "docker", "run", "--rm", "-d", "--init", "--read-only", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges=true", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=512m",
+            "-v", "/data", "-e", "FORGESLICE_PASSWORD", "-p", "127.0.0.1::8486", "forgeslice:local",
+        ],
+        env={**os.environ, "FORGESLICE_PASSWORD": password},
+        text=True,
+    ).strip()
+    try:
+        addr = subprocess.check_output(["docker", "port", container, "8486/tcp"], text=True).strip()
+        url = "http://" + addr
+        for _ in range(60):
+            try:
+                with urlopen(url + "/health", timeout=2):
+                    break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            raise AssertionError("Standalone server did not start")
+        page = browser.new_page(viewport={"width": 440, "height": 956}, is_mobile=True, has_touch=True)
+        page.add_init_script("localStorage.setItem('forge.featured', 'false')")
+        page.goto(url)
+        page.fill("[name=password]", password)
+        page.click("#login [type=submit]")
+        page.click("[data-action=settings]")
+        state = page.request.get(url + "/api/updates").json()
+        assert not state["studio"] and state["studio_state"] in ("shared", "builtin"), state["studio_state"]
+        print("Testing single-container startup in", state["studio_state"], "mode", flush=True)
+        page.click("[data-action=bambu-account]")
+        if state["studio_state"] == "shared":
+            page.click("[data-action=start-shared]")
+        page.wait_for_selector("#desk-status, [data-action=start-studio], .desktop-status:has-text('couldn’t start')", timeout=155000)
+        assert not page.locator(".desktop-status").count(), page.locator(".desktop-status").inner_text()
+        expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
+        expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
+        expect_pixels(page)
+        assert page.request.get(url + "/api/updates").json()["studio_state"] == "busy"
+        page.click("[data-action=leave-studio]")
+        page.wait_for_selector("#systems")
+        # Age the initial marker. A live desktop must refresh it without any Docker health check.
+        subprocess.check_call(["docker", "exec", container, "sh", "-ec",
+                               "test -d /data/desktop && touch -d @1 /tmp/orca-wire-*/ready"])
+        for _ in range(15):
+            time.sleep(1)
+            if not subprocess.call(["docker", "exec", container, "sh", "-ec",
+                                    'test "$(stat -c %Y /tmp/orca-wire-*/ready)" -gt 1']):
+                break
+        else:
+            raise AssertionError("Missing desktop heartbeat")
+        assert page.request.get(url + "/api/updates").json()["studio_state"] == "ready"
+        page.close()
+        print("Phone launched bundled Orca, received pixels and opened Bambu setup. Heartbeat verified.")
+    except Exception:
+        subprocess.run(["docker", "logs", "--tail", "30", container], check=False)
+        raise
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], check=False)
 
 
 with sync_playwright() as pw:
@@ -40,17 +118,7 @@ with sync_playwright() as pw:
     assert compose("exec", "-T", "studio", "cat", "/exchange/staging_test.py") == "# review test"
     page.click("[data-action=connect-studio]")
     expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
-    page.wait_for_function(
-        """() => {
-      const canvas=document.querySelector('#desktop-view canvas')
-      if (!canvas || canvas.width < 1000) return false
-      const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data
-      const colors=new Set()
-      for(let j=0;j<pixels.length;j+=112)colors.add(pixels[j])
-      return colors.size > 12
-    }""",
-        timeout=30000,
-    )
+    expect_pixels(page)
     page.set_viewport_size({"width": 320, "height": 640})
     page.wait_for_function("""() => [...document.querySelectorAll('.studio-bar')].every(
         bar => bar.getBoundingClientRect().right <= window.innerWidth && bar.scrollWidth <= bar.clientWidth
@@ -91,6 +159,8 @@ with sync_playwright() as pw:
     page.click("[data-action=leave-studio]")
     page.wait_for_selector("#systems")
     assert not errors, errors
+    page.close()
+    standalone(browser)
     browser.close()
     time.sleep(2)
     print("Phone connected to the real Orca desktop, received pixels and disconnected.")

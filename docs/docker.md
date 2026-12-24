@@ -67,13 +67,13 @@ install -d -m 0700 -o 10001 -g 10001 /mnt/user/appdata/forgeslice
 
 For the appdata option, set `FORGESLICE_VOLUME=/mnt/user/appdata/forgeslice` in `.env`. Switching storage later presents a fresh library unless you migrate your existing data with the service stopped. The image runs as **10001:10001**. The web service writes to `/data`, its temporary filesystem and the dedicated desktop exchange volume.
 
-If Compose is unavailable, the single-container Docker command below runs the web app and mobile slicer only. Use Compose for the desktop and plug-ins. Create the data directory above, set `SERVER_IP` to your server's LAN address, then build and start the app. Use the web container’s Console for [password setup](#workshop-password). An optional private environment file can supply the search keys.
+If Compose is unavailable, the single-container Docker command below also supports [on-demand Orca desktop](updates.md#desktop-plug-ins). For separate desktop storage and processes, use Compose. Create the data directory above, set `SERVER_IP` to your server's LAN address, then build and start the app. Use the web container’s Console for [password setup](#workshop-password). An optional private environment file can supply the search keys.
 
 ```bash
 SERVER_IP=192.168.1.50
 docker build --target production -t forgeslice:local .
 docker run -d --name forgeslice --restart unless-stopped --init \
-  --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
+  --read-only --shm-size=512m --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=1g \
   --security-opt no-new-privileges=true --cap-drop ALL \
   -p "${SERVER_IP}:8486:8486" \
   -v /mnt/user/appdata/forgeslice:/data \

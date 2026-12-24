@@ -1,6 +1,6 @@
 # ForgeSlice on GitHub Container Registry
 
-**Image** · `ghcr.io/addison16/forgeslicer:latest` for Linux x86-64. The mobile web service listens on container port 8486. Orca Desktop uses a second container from the same image with separate home, command, security settings and shared volumes. Only the web service needs a published port.
+**Image** · `ghcr.io/addison16/forgeslicer:latest` for Linux x86-64. The mobile web service listens on container port 8486. The same image supports an on-demand desktop in one container or a separate desktop with Compose. Only the web service needs a published port.
 
 After upgrading, choose **Settings → Set password** on an already signed-in device to replace your generated key. See [workshop password setup and recovery](docker.md#workshop-password) for a new install or a lost key.
 
@@ -18,7 +18,7 @@ If access is denied, the owner can check [package visibility](https://github.com
 
 1. Back up the entire mounted `/data` directory with ForgeSlice stopped. Preserve the template and any additional mounts. The database, models, jobs, printer settings and local sign-in data live in `/data`. If `/data` is only in the container layer, copy it to persistent storage before replacing the container. If the installation uses `FORGESLICE_PASSWORD`, keep that value.
 2. Save open projects, disconnect from the desktop and wait for the printers, transfers and slice queue to be idle. Edit the existing template. Change only its **Repository** to `ghcr.io/addison16/forgeslicer:latest`. Preserve the existing name, network, host port, appdata path, environment variables and any proxy configuration. The host port and proxy destination are what keep the existing domain working.
-3. Apply, then verify sign-in, printer list, library, camera and existing HTTPS address. A standalone web container provides mobile slicing. If you also run a separate desktop, use the same image for it and keep its command and volumes. A web-only template does not start a second container.
+3. Apply, then verify sign-in, printer list, library, camera and existing HTTPS address. On a standalone install, **Settings → Printers → Bambu Lab account** starts Orca in the existing container. Its profile lives in `/data/desktop`. Review [desktop access](updates.md#desktop-plug-ins) before installing plug-ins. If you also run a separate desktop, use the same image for it and keep its command and volumes.
 4. Select ForgeSlice in the existing container updater. See [daily updates](#daily-updates). Keep the old image until you have verified the migration.
 
 ## Existing Compose project

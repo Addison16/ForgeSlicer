@@ -361,6 +361,79 @@ class Api(unittest.TestCase):
                 self.assertEqual(c.get(base + "thingiverse").status_code, 400)
             self.assertEqual(feed.await_count, 4)
 
+    def test_desktop_start_policy(self):
+        client = self.connected()
+        path = "/api/studio/start"
+        runtime = main.desktop_runtime
+        launch = self.enterContext(patch.object(asyncio, "create_subprocess_exec", new_callable=AsyncMock))
+        self.assertEqual(self.client().post(path).status_code, 401)
+        self.assertEqual(client.post(path, headers={"Origin": "https://elsewhere.test"}).status_code, 403)
+        with patch.object(main.updates, "locked", return_value=True):
+            self.assertEqual(client.post(path).status_code, 409)
+        with patch.object(runtime, "LAUNCHER", Path(__file__)):
+            with patch.dict(os.environ, FORGESLICE_DESKTOP="external"):
+                self.assertEqual(self.ok(client.post(path + "?allow_shared=true"))["studio_state"], "external")
+            with patch.dict(os.environ, FORGESLICE_DESKTOP="off"):
+                self.assertEqual(self.ok(client.post(path))["studio_state"], "disabled")
+        with patch.object(runtime, "mode", return_value="shared"):
+            self.assertEqual(self.ok(client.post(path))["studio_state"], "shared")
+        with patch.object(main.studio, "sessions", {"other"}):
+            self.assertEqual(self.ok(client.post(path))["studio_state"], "busy")
+        launch.assert_not_called()
+
+    def test_desktop_start_once_and_retry(self):
+        client = self.connected()
+        runtime = main.desktop_runtime
+        self.enterContext(patch.object(runtime, "mode", return_value="builtin"))
+        self.enterContext(patch.object(main.studio, "ready", return_value=False))
+        launch = self.enterContext(patch.object(asyncio, "create_subprocess_exec", new_callable=AsyncMock))
+        path = "/api/studio/start"
+        self.assertEqual(self.ok(client.get("/api/updates"))["studio_state"], "builtin")
+        launch.assert_not_called()
+        launch.side_effect = OSError()
+        self.assertEqual(self.ok(client.post(path))["studio_state"], "failed")
+        launch.side_effect = None
+        launch.return_value.returncode = None
+        cleanup = self.enterContext(patch.object(runtime, "_stop_group", new_callable=AsyncMock))
+        for _ in range(2):
+            result = self.ok(client.post(path, json={"command": "ignored"}))
+            self.assertEqual(result, {"studio": False, "studio_state": "starting"})
+        self.assertEqual(launch.await_count, 2)
+        args, options = launch.call_args
+        self.assertEqual(args, ("/opt/venv/bin/python", "-I", str(store.ROOT / "app/desktop_guard.py")))
+        self.assertTrue(options["start_new_session"])
+        self.assertEqual(set(options["env"]), {"HOME", "PATH", "LANG", "FORGE_WIRE"})
+        self.assertEqual(options["env"]["HOME"], str(self.data / "desktop"))
+        folder = Path(options["env"]["FORGE_WIRE"])
+        self.assertEqual(folder, runtime.wire())
+        client.portal.call(runtime.shutdown)
+        cleanup.assert_awaited_once()
+        self.assertFalse(folder.exists())
+        self.assertEqual(runtime.wire(), runtime.SHARED_WIRE)
+
+    def test_desktop_ready_requires_socket_and_fresh_heartbeat(self):
+        self.enterContext(patch.object(main.desktop_runtime, "wire", return_value=self.data))
+        marker = self.data / "ready"
+        marker.touch()
+        (self.data / "orca.sock").touch()
+        self.assertFalse(main.studio.ready())
+        # Exercise legacy studio freshness without requiring AF_UNIX in the test sandbox.
+        original = Path.lstat
+        def inspect(path):
+            return os.stat_result((0o140600,) + (0,) * 9) if path.name == "orca.sock" else original(path)
+        with patch.object(Path, "lstat", inspect):
+            self.assertTrue(main.studio.ready())
+            os.utime(marker, (1, 1))
+            self.assertFalse(main.studio.ready())
+            snapshot = self.data / "desktop-plugins.json"
+            snapshot.touch()
+            self.assertTrue(main.studio.ready())
+            os.utime(snapshot, (1, 1))
+            self.assertFalse(main.studio.ready())
+            marker.unlink()
+            marker.symlink_to(snapshot)
+            self.assertFalse(main.studio.ready())
+
     def test_desktop_policy_and_exchange(self):
         from starlette.websockets import WebSocketDisconnect
 
@@ -488,7 +561,7 @@ class Api(unittest.TestCase):
         c = self.connected()
         path = "/api/studio/plugins"
         self.assertEqual(self.client().get(path).status_code, 401)
-        with patch.object(studio, "WIRE", self.data), patch.object(studio, "ready", return_value=True):
+        with patch.object(main.desktop_runtime, "wire", return_value=self.data), patch.object(studio, "ready", return_value=True):
             self.assertEqual(self.ok(c.get(path)), {"available": False})
             config = self.data / ".config/OrcaSlicer"
             root = config / "orca_plugins"

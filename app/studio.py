@@ -13,9 +13,8 @@ from urllib.parse import urlsplit
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from . import nexprint, plugins, store
+from . import desktop_runtime, nexprint, plugins, store
 
-WIRE = Path("/wire")
 EXCHANGE = Path("/exchange")
 sessions = set()
 
@@ -23,14 +22,27 @@ sessions = set()
 def ready():
     # Abrupt container stops may leave a socket inode in the shared volume.
     try:
-        sock = WIRE / "orca.sock"
-        return (
-            not sock.is_symlink()
-            and sock.is_socket()
-            and time.time() - (WIRE / "ready").stat(follow_symlinks=False).st_mtime < 45
-        )
+        if os.getenv("FORGESLICE_DESKTOP") == "off":
+            return False
+        folder = desktop_runtime.wire()
+        sock = (folder / "orca.sock").lstat()
+        marker = (folder / "ready").lstat()
+        if not stat.S_ISSOCK(sock.st_mode) or not stat.S_ISREG(marker.st_mode):
+            return False
+        if -5 <= time.time() - marker.st_mtime < 45:
+            return True
+        # Older images relied on a Compose health check. The inventory writer
+        # also runs in those desktops, including installations without Compose.
+        snapshot = (folder / "desktop-plugins.json").lstat()
+        return stat.S_ISREG(snapshot.st_mode) and -5 <= time.time() - snapshot.st_mtime < 15
     except OSError:
         return False
+
+
+def status():
+    live = ready()
+    state = "busy" if sessions else "ready" if live else desktop_runtime.state()
+    return {"studio": live, "studio_state": state}
 
 
 def require_ready():
@@ -63,7 +75,7 @@ async def connect(ws: WebSocket, session, maintenance):
     writer = None
     tasks = []
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(WIRE / "orca.sock"), 5)
+        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(desktop_runtime.wire() / "orca.sock"), 5)
         await ws.accept(subprotocol="binary" if "binary" in ws.scope["subprotocols"] else None)
 
         async def inbound():

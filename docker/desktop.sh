@@ -1,43 +1,69 @@
 #!/bin/bash
-# Same non-root image, separate process namespace and volumes, no published ports.
+# Both entry points run without root and serve the display only over a Unix socket.
 set -eu
 umask 077
-export DISPLAY=:9 HOME=/studio XDG_RUNTIME_DIR=/tmp/runtime LIBGL_ALWAYS_SOFTWARE=1
+wire=${FORGE_WIRE:-/wire}
+if [[ -z ${FORGE_WIRE:-} ]]; then export HOME=/studio; fi
+export DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/runtime LIBGL_ALWAYS_SOFTWARE=1
 export WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11 NO_AT_BRIDGE=1
 mkdir -p "$XDG_RUNTIME_DIR" /tmp/.X11-unix
 chmod 700 "$XDG_RUNTIME_DIR"
-rm -f /wire/orca.sock /wire/ready /wire/desktop-plugins.json
+rm -f "$wire/orca.sock" "$wire/ready" "$wire/desktop-plugins.json"
 cd /exchange
 Xtigervnc :9 -geometry 1360x864 -depth 24 -nolisten tcp -localhost yes -rfbport -1 \
-  -rfbunixpath /wire/orca.sock -SecurityTypes None -AlwaysShared=1 -AcceptCutText=0 -SendCutText=0 &
+  -rfbunixpath "$wire/orca.sock" -SecurityTypes None -AlwaysShared=1 -AcceptCutText=0 -SendCutText=0 &
 xpid=$!
 cleanup() {
-  rm -f /wire/ready /wire/orca.sock /wire/desktop-plugins.json
-  if [ -n "${inventory:-}" ]; then kill "$inventory" 2>/dev/null || true; fi
-  kill "${app:-0}" "$xpid" 2>/dev/null || true
+  rm -f "$wire/ready" "$wire/orca.sock" "$wire/desktop-plugins.json"
+  for pid in "${heartbeat:-}" "${app:-}" "${inventory:-}" "${wm:-}" "$xpid"; do
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
+  done
 }
-trap 'if [ -n "${app:-}" ]; then cleanup; else kill "$xpid" || true; fi' EXIT
+trap cleanup EXIT
+trap 'exit 143' TERM INT
 for count in {1..100}; do
-  if [ -S /wire/orca.sock ] && xdotool getdisplaygeometry >/dev/null 2>&1; then break; fi
+  if [ -S "$wire/orca.sock" ] && xdotool getdisplaygeometry >/dev/null 2>&1; then break; fi
   sleep 0.1
 done
-test -S /wire/orca.sock
-# No network listener, even inside this container.
-python -c 'import pathlib; assert not any(" 0A " in l and ":1715 " in l for p in pathlib.Path("/proc/net").glob("tcp*") for l in p.read_text().splitlines())'
+test -S "$wire/orca.sock"
+# Verify the live display before opening Orca. No TCP VNC listener, even inside the container.
+python -I - "$wire/orca.sock" <<'PY'
+import pathlib
+import socket
+import sys
+
+assert not any(" 0A " in l and ":1715 " in l for p in pathlib.Path("/proc/net").glob("tcp*") for l in p.read_text().splitlines())
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(4)
+    client.connect(sys.argv[1])
+    assert client.recv(12).startswith(b"RFB ")
+PY
 openbox --sm-disable &
+wm=$!
 # Isolated mode keeps /exchange and user-installed Python packages off sys.path.
 python -I /srv/forgeslice/app/desktop_plugins.py &
 inventory=$!
 /opt/orca/AppRun &
 app=$!
-trap 'kill -TERM "$app" 2>/dev/null || true' TERM INT
 for count in {1..120}; do
   kill -0 "$app"
+  kill -0 "$xpid"
   if xdotool search --onlyvisible --name 'OrcaSlicer|Setup Wizard|Configuration Wizard' >/dev/null; then
-    touch /wire/ready
+    touch "$wire/ready"
     break
   fi
   sleep 1
 done
-test -f /wire/ready
-wait "$app"
+test -f "$wire/ready"
+# Keep readiness fresh even without a separate Docker health check.
+(
+  while sleep 10; do
+    if ! kill -0 "$app" || ! kill -0 "$xpid" || ! xdotool getdisplaygeometry >/dev/null 2>&1; then
+      rm -f "$wire/ready"
+      exit 1
+    fi
+    touch -c "$wire/ready"
+  done
+) &
+heartbeat=$!
+wait -n "$app" "$xpid" "$heartbeat"

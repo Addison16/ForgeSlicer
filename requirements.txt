@@ -7,3 +7,4 @@ Pillow==13.0.0
 websockets==15.0.1
 packaging==25.0
 av==19.1.0
+landlock==1.0.0.dev5 ; sys_platform == "linux"

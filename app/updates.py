@@ -128,7 +128,7 @@ def status():
         requested=get("request").get("action", ""),
         phase=work.get("phase", ""),
         message=work.get("message", ""),
-        studio=studio.ready(),
+        **studio.status(),
     )
 
 

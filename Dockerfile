@@ -24,7 +24,7 @@ CMD ["python", "-m", "tools.simulator", "--host", "0.0.0.0", "--port", "17125"]
 
 FROM python-base AS production
 ENV FORGESLICE_DATA=/data ORCA_BIN=/opt/orca/AppRun
-# Run the desktop in a separate container. Only the web service serves noVNC.
+# Compose runs a separate desktop. Standalone installs can launch it on demand.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       tigervnc-standalone-server openbox dbus-x11 xdotool libgl1-mesa-dri libglx-mesa0 x11-xkb-utils \
       xkb-data fonts-liberation libnotify4 xdg-utils \
@@ -65,6 +65,8 @@ PY
 COPY --chmod=0444 tests/test_orca.py /opt/forge-checks/test_orca.py
 RUN python -m unittest discover -s /opt/forge-checks -p test_orca.py -v
 COPY --chown=10001:10001 static/ static/
+# Keep the exchange writable on read-only standalone installs. Compose supplies its own mount.
+VOLUME ["/exchange"]
 EXPOSE 8486
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8486/health"]
