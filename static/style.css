@@ -902,7 +902,33 @@ input[hidden] {
   font-weight: 700;
   pointer-events: none;
 }
-.tools,
+.view-faces {
+  display: flex;
+  margin-right: auto;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.view-faces button {
+  min-width: 50px;
+  min-height: 42px;
+  padding: 0 12px;
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+}
+.view-faces button[aria-pressed="true"] {
+  background: var(--orange);
+  color: #17120e;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
 .camtools {
   display: flex;
   gap: 4px;
@@ -911,17 +937,12 @@ input[hidden] {
   bottom: 11px;
   flex-direction: column;
 }
-.tools .icon,
 .camtools .icon {
   background: #101116c9;
   backdrop-filter: blur(6px);
   border-radius: 11px;
   min-width: 37px;
   min-height: 37px;
-}
-.tools .ic {
-  height: 17px;
-  width: 17px;
 }
 .swatches {
   position: absolute;
@@ -1823,7 +1844,6 @@ details.annotation p {
 .review #toast {
   bottom: calc(var(--nav) + 88px);
 }
-.tools .icon,
 .camtools .icon {
   min-height: 41px;
   min-width: 41px;
