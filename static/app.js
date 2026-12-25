@@ -7,6 +7,7 @@ import { catalogConnections } from './connections.js'
 import { featuredModels } from './featured.js'
 import { operations } from './operations.js'
 import { plates } from './plates.js'
+import { printResults, resultLabel, transferGrams } from './results.js'
 import { workshop } from './workshop.js'
 import { mountModel, mountLayer } from './viewer.js'
 import { createNexprint, nexModel } from './nexprint.js'
@@ -713,14 +714,15 @@ async function checkSpool(j) {
 }
 async function usageForm(id) {
   const j = find('jobs', routeId)
+  const measured = transferGrams(j, j.history.find((h) => h.request_id === id))
   const choices = await api('spools')
   if (!choices.length) throw Error('No active spools in Spoolman.')
   sheet(
     'Record actual usage',
     `<form id="usage" data-transfer="${esc(id)}" data-job="${j.id}">
-  <p>This deducts filament in Spoolman. Skip this step if your printer already reports usage. Check the weight for cancelled or failed jobs.</p>
+  <p>This deducts filament in Spoolman. Skip this step if your printer already reports usage. ${measured == null ? 'Check the weight for cancelled or failed jobs.' : 'The weight below comes from the filament the printer measured.'}</p>
   <label>Spool<select name="spool" required><option value="">Select a spool</option>${choices.map((x) => opt(x.id, labelSpool(x), j.spool)).join('')}</select></label>
-  ${field('Weight used · g', 'grams', j.metrics.grams, '', 'number', 'min="0.001" step="0.001" max="100000" required')}
+  ${field('Weight used · g', 'grams', measured ?? j.metrics.grams, '', 'number', 'min="0.001" step="0.001" max="100000" required')}
   <label class="tick"><input type="checkbox" required>I checked the actual spool and usage.</label>
   ${formBtn('Deduct material', 'cable')}</form>`,
   )
@@ -978,7 +980,7 @@ function lastTransfer(j) {
     ['printing', 'paused', 'complete', 'cancelled', 'error'].includes(status.state)
   )
     return statusLabel(status.state)
-  return evt.state
+  return evt.prints?.length ? resultLabel(evt.prints[0]) : evt.state
 }
 const stateLabel = (s) =>
   ({ ready: 'Sliced', slicing: 'Slicing', queued: 'Queued', failed: 'Failed', cancelled: 'Cancelled' })[s] ||
@@ -1047,7 +1049,7 @@ function redrawJobs(preservePosition = false) {
   }
 }
 function jobs() {
-  page.innerHTML = title('Jobs', ib('refresh', 'refresh-cw', 'Refresh jobs')) +
+  page.innerHTML = title('Jobs', `<span class="row">${ib('print-totals', 'gauge', 'Print results') + ib('refresh', 'refresh-cw', 'Refresh jobs')}</span>`) +
     (db.jobs.length ? plateTools.controls() : '') + '<div id="jobs"></div>'
   redrawJobs()
 }
@@ -1105,6 +1107,7 @@ function review() {
   <div class="row scrub">${ib('step', 'minus', 'Previous layer', -1)}<input type="range" min="1" max="${stats.layers}" step="1" value="1" id="slider" aria-label="Layer">${ib('step', 'plus', 'Next layer', 1)}</div>
   </div>
   <div><div class="stats">${stat('clock', 'Print time', duration(stats.time_seconds)) + stat('cable', 'Material', fmt(stats.grams) + ' g') + stat('coins', 'Cost', '$' + Number(stats.cost).toFixed(2))}</div>
+  <div id="print-results"></div>
   <section class="panel pad"><div class="headline minor"><h2>Plate summary</h2><span class="pill ready">Sliced</span></div>
   ${pairs([
     ['Printer', ma.name],
@@ -1130,11 +1133,26 @@ function review() {
   <div id="spool-info"></div>
   ${j.history.length ? group('Transfer history', j.history.map((h) => pairs([[date(h.at), h.name + ' · ' + h.state]]) + (h.usage ? note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + (h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : '')) : db.spoolman && ['uploaded', 'started'].includes(h.state) ? btn('usage', 'Record usage', 'cable', 'wide', h.request_id) : '')).join(''), 'history', true) : ''}
   ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
-  <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
+  <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', '<span>Print</span>', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
   </div></div>`
   layerView = mountLayer($('#layer'), ma)
   loadLayer(0)
   checkSpool(j)
+  resultView.draw(j)
+  if (repeat?.job === j.id) {
+    const { printer: previous } = repeat
+    repeat = null
+    const choice = $('#destination')
+    if (!choice) return
+    if (printerList.some((p) => p.id === previous)) choice.value = previous
+    transfer(true)
+  }
+}
+// Opens the usual confirmation. The printer never starts from this alone.
+let repeat = null
+function printAgain(id) {
+  repeat = { job: id, printer: selected }
+  navTo('review/' + id)
 }
 function pairs(rows) {
   return `<dl>${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`
@@ -1378,7 +1396,8 @@ function drawStatus() {
   const controls = active && s.controls !== false
   const temp = (v, target) =>
     v == null ? '–' : Math.round(v) + '°' + (target ? ' / ' + Math.round(target) + '°' : '')
-  const file = db.jobs.find((j) => j.history.some((h) => h.filename === s.filename))?.title || s.filename
+  const job = db.jobs.find((j) => j.history.some((h) => h.filename === s.filename))
+  const file = job?.title || s.filename
   $('#sensors').innerHTML =
     `<section class="panel pad"><div class="headline minor"><span class="pill ${s.ready ? 'ready' : esc(s.state)}">${s.ready ? 'Ready' : statusLabel(s.state)}</span>${ib('sync', 'refresh-cw', 'Refresh status', '', 'icon plain')}</div>
     ${s.monitor?.message ? note(esc(s.monitor.message), 'eye', s.monitor.alert ? 'warn' : '') : ''}
@@ -1386,6 +1405,7 @@ function drawStatus() {
     ${s.message ? note(esc(s.message), 'info', s.online ? '' : 'warn') : ''}
     ${file ? `<h3 class="filename">${esc(file)}</h3>${progress(s.progress * 100)}<div class="below"><strong>${Math.round(s.progress * 100)}%</strong><span>${s.layer ? 'Layer ' + s.layer + (s.layers ? ' / ' + s.layers : '') : s.elapsed != null ? duration(s.elapsed) : ''}</span><span>${s.eta != null ? duration(s.eta) + ' left' : ''}</span></div>` : ''}
     ${controls ? `<div class="row equal gap">${s.state === 'paused' ? btn('control', 'Resume', 'play', 'primary', 'resume') : btn('control', 'Pause', 'pause', '', 'pause')}${btn('control', 'Cancel', 'square', 'danger', 'cancel')}</div>` : ''}
+    ${job && s.ready && ['complete', 'cancelled'].includes(s.state) ? btn('print-again', 'Print again', 'printer', 'wide', job.id) : ''}
     </section>
     ${
       s.online
@@ -1507,6 +1527,7 @@ const nex = createNexprint({
     else toast('Added to Library')
   },
 })
+const resultView = printResults({ $, esc, btn, i, note, pairs, date, duration, fmt, sheet, db: () => db, find })
 const plateTools = plates({
   api, $, esc, btn, i, size, note, toast, sheet, close, find, pairs, thumb, date,
   selectedDraft:()=>draft, settings:dOptions, db:()=>db, save:()=>updateSetup(),
@@ -1586,6 +1607,8 @@ const actions = {
   ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast}),
   ...studio.actions,
   ...plateTools.actions,
+  ...resultView.actions,
+  'print-again': printAgain,
   ...nex.actions,
   'nex-search': () => nex.open(query),
   'retry-search': () => doSearch(false, true),
@@ -1721,7 +1744,7 @@ const actions = {
     await refresh()
     render()
   },
-  'del-job': (v) => confirmDelete('jobs', v, 'job', 'Printer-side files are unaffected.'),
+  'del-job': (v) => confirmDelete('jobs', v, 'job', 'Its print results are removed too. Printer-side files are unaffected.'),
   reslice: (v) => {
     const j = find('jobs', v)
     startDraft(find('models', j.model), j)
@@ -1999,7 +2022,8 @@ document.addEventListener('change', (e) => {
     if (option === 'filament') updateSetup()
   }
 })
-let pollingJobs = null
+let pollingJobs = null,
+  lastResults = 0
 async function poll() {
   if (!db || document.hidden) return
   consoleView.poll()
@@ -2013,11 +2037,15 @@ async function poll() {
       $('#systems').innerHTML = studio.summary()
     }).catch(()=>{})
   }
-  if (route !== 'jobs' && !db.jobs.some((j) => ['queued', 'slicing'].includes(j.state))) return
+  const slicing = db.jobs.some((j) => ['queued', 'slicing'].includes(j.state))
+  // An open job also waits for the printer to record a result.
+  const reviewing = route === 'review' && find('jobs', routeId)?.history.length
+  if (route !== 'jobs' && !slicing && !(reviewing && Date.now() - lastResults > 5000)) return
   if (pollingJobs === pageCycle) return
   const cycle = pageCycle,
     prev = find('jobs', routeId)
   pollingJobs = cycle
+  lastResults = Date.now()
   try {
     const items = await api('jobs')
     if (cycle !== pageCycle || !db) return
@@ -2027,7 +2055,8 @@ async function poll() {
     if (route === 'review') {
       const job = find('jobs', routeId)
       if (prev?.state !== job?.state) render()
-      else if ($('#waiting') && job && prev?.progress !== job.progress) {
+      else resultView.draw(job)
+      if ($('#waiting') && job && prev?.state === job.state && prev.progress !== job.progress) {
         $('#waiting h2').textContent = jobPhase(job)
         $('#waiting progress').value = job.progress
       }

@@ -4,7 +4,11 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.10
+## New in ForgeSlice 0.7.0
+
+**See how every print ended.** Open a job to see whether it finished, was cancelled or failed, with the actual time and filament. Tap the gauge in **Jobs** for totals by material. **Print again** opens the usual bed and filament checks. [Print results](docs/printers.md#print-results)
+
+## Desktop connection
 
 **Bambu Lab account** and **Open desktop** automatically retry through the signed-in web app if the desktop WebSocket fails to open. Keep the screen open during the retry.
 
@@ -35,10 +39,11 @@ On a single-container install, tapping **Bambu Lab account** starts Orca and ope
 | **Library → Manyfold** | [Connect your catalog](docs/sources.md#connecting-your-own-library), browse the [saved list](docs/sources.md#browsing-manyfold), search and sort, then choose the STL or 3MF to import. |
 | **Prepare → Start & end G-code** | [Edit the commands](docs/orca.md#edit-start-and-end-g-code) for the selected printer. Inspect the final values and re-slice when the code changes. |
 | **Add printer → Bambu Lab printer** | [Find a Bambu printer on your network](docs/bambu.md), enter its access code and follow it on Live. |
+| **Jobs → a sent job** | [Check the recorded result](docs/printers.md#print-results), compare the actual time with the estimate, then print again. |
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.10` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.7.0` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 

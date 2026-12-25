@@ -71,6 +71,19 @@ ForgeSlice relays video through the authenticated app. Camera requests never rec
 - Progress uses Klipper's virtual SD card file position. Remaining time is an estimate from the printing duration and file progress. A lengthy startup or a change of layer complexity can move that estimate. Layer counts depend on `SET_PRINT_STATS_INFO` in the file.
 - Light control uses SimpleAF's `output_pin light_pin` when present. Speed override applies Klipper's `M220` while printing or paused. Emergency stop calls Moonraker's shutdown endpoint directly. Network controls cannot replace an operator at the machine.
 
+## Print results
+
+ForgeSlice reads results from [Moonraker's print history](https://moonraker.readthedocs.io/en/latest/external_api/history/). SimpleAF turns this on in its [Moonraker configuration](https://github.com/pellcorp/creality/blob/main/k1/moonraker.conf). The check only reads. It runs about every ten seconds while a result is expected and once a minute otherwise, for printers that have received a job.
+
+- Open a job in **Jobs** to see each print, newest first. **Print time** leaves out heating and pauses. The next line includes them. Weight is the printer's measured filament length converted with the ratio from the slice.
+- **Finished** means the printer reached the end of the file. **Cancelled** means someone stopped it. **Failed** covers errors, shutdowns and lost connections. None of these judge the quality of the part.
+- Tap the gauge at the top of **Jobs** for totals by material, including how actual times compare with estimates. The percentage is finished prints out of all that ended.
+- **Print again** on a job or on Live opens the same confirmation as a first print. It sends a fresh, verified copy and never starts on its own.
+- Older jobs are filled in after an update if the printer still has them among its latest 500 history entries. A file started again from Fluidd is added to its job. Up to 20 prints are kept for each transfer.
+- With Spoolman, **Record usage** starts from the measured weight once the print has ended. You still choose when to record it.
+
+Deleting a job removes its results. Prints sent to Bambu printers from Orca desktop aren't included.
+
 ## References
 
 - [SimpleAF K1 Moonraker configuration](https://github.com/pellcorp/creality/blob/main/k1/moonraker.conf), [webcam configuration](https://github.com/pellcorp/creality/blob/main/k1/webcam.conf) and [Fluidd proxy](https://github.com/pellcorp/creality/blob/main/k1/nginx/fluidd)

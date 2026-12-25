@@ -46,6 +46,9 @@ _OBJECTS = {
     "output_pin light_pin": ["value"],
 }
 
+# Moonraker also reports several kinds of interruption. All others count as failed.
+_RESULTS = {"in_progress": "printing", "completed": "finished", "cancelled": "cancelled"}
+
 _MAX_FRAME = 8 * 1024 * 1024
 _MAX_GCODE = 1024 * 1024 * 1024
 _MEDIA_HEADERS = {
@@ -461,6 +464,36 @@ class Printer:
                 kind = "alert"
             entries.append(dict(time=stamp, kind=kind, message=text))
         return entries
+
+    async def history(self, limit: int = 100, start: int = 0) -> list[dict]:
+        """Read recorded prints, newest first. Durations are seconds and filament is millimeters."""
+        async with self._client() as client:
+            result = await self._request(
+                client,
+                "/server/history/list",
+                params={"limit": limit, "start": start, "order": "desc"},
+                seconds=20,
+            )
+        rows = _mapping(result).get("jobs")
+        if not isinstance(rows, list):
+            raise PrinterError("This printer did not return a print history.")
+        found = []
+        for row in map(_mapping, rows[:limit]):
+            name, key, status = (row.get(k) for k in ("filename", "job_id", "status"))
+            # Keep the length of the page even if a row is unusable.
+            found.append(
+                {
+                    "id": str(key)[:64],
+                    "filename": name if isinstance(name, str) else "",
+                    "status": _RESULTS.get(status, "failed") if isinstance(status, str) else "failed",
+                    "started": max(0, _number(row.get("start_time"), 0)),
+                    "ended": _number(row.get("end_time")),
+                    "seconds": max(0, _number(row.get("print_duration"), 0)),
+                    "total_seconds": max(0, _number(row.get("total_duration"), 0)),
+                    "filament_mm": max(0, _number(row.get("filament_used"), 0)),
+                }
+            )
+        return found
 
     async def upload(self, path: Path, filename: str) -> dict:
         """Upload a local slice using a new unique name, never enqueue or start."""

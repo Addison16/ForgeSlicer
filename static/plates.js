@@ -1,4 +1,6 @@
 // A printable slice and an editable project are distinct queue results.
+import { jobPrints, resultLabel } from './results.js'
+
 export function plates(ui) {
   const {
     api,
@@ -144,6 +146,7 @@ export function plates(ui) {
      ['all', 'All'],
      ['active', 'In progress'],
      ['ready', 'Ready to print'],
+     ['printed', 'Printed'],
      ['project', '3MF projects'],
      ['issues', 'Stopped'],
    ]
@@ -167,6 +170,7 @@ export function plates(ui) {
         (filters === 'all' ||
           (filters === 'active' && working(j)) ||
           (filters === 'ready' && !kind(j) && j.state === 'ready') ||
+          (filters === 'printed' && jobPrints(j).some((p) => p.status === 'finished')) ||
           (filters === 'project' && kind(j)) ||
           (filters === 'issues' && ['failed', 'cancelled'].includes(j.state))) &&
         [
@@ -175,6 +179,7 @@ export function plates(ui) {
           j.metrics?.effective?.filament || j.options.filament || 'PLA',
           j.orca_version,
           ...j.history.map((h) => h.name),
+          ...jobPrints(j).map(resultLabel),
         ]
           .join(' ')
           .toLowerCase()
