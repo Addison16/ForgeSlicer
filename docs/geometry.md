@@ -6,6 +6,12 @@
 4. Orient the model and review its footprint. The preparation step applies rotations around world X, Y and Z in that order, then centers the assembly and drops its lowest point onto the bed. Orca can rearrange copies and change the orientation when requested. If a part exceeds a dimension before automatic placement, rotate or scale it first.
 5. Review the sliced toolpaths. Check bed contact, overhangs, supports, placement and scale before starting the printer.
 
+## Inspect the underside
+
+In **Prepare**, tap **Bottom** below the preview or drag upward to orbit under the part. The build plate and its shadow disappear below bed level. Tap **Top** to look down or **Reset view** to return to the starting angle. These controls leave the print orientation and scale unchanged.
+
+In **Jobs**, open a sliced plate, select **Layer 1** and tap **Bottom** to inspect the paths that touch the bed. The view flips front to back, keeping left and right in place. Moving the slider shows the next selected layer from the same side. **Top** restores the bed grid. Changing the view leaves the G-code unchanged.
+
 ## What the importer keeps
 
 - Binary and ASCII STL triangles. On export, ForgeSlice regenerates the face normals and clears the STL header and attribute bytes.

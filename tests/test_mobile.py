@@ -1716,8 +1716,23 @@ class Mobile(unittest.TestCase):
             if screen == "review":
                 p.click("#slice")
                 p.wait_for_selector("#slider", timeout=45000)
+            draft = p.evaluate("localStorage.getItem('forge.draft')")
+            p.get_by_role("button", name="Bottom view").tap()
+            p.get_by_role("button", name="Bottom view", pressed=True).wait_for()
+            if screen == "prepare":
+                check_color(2)
+            else:
+                self.assertEqual(p.locator("#slider").input_value(), "1")
+                self.act("step", 1)
+                self.assertEqual(p.locator("#slider").input_value(), "2")
+                self.assertTrue(p.get_by_role("button", name="Bottom view", pressed=True).is_visible())
+            p.get_by_role("button", name="Top view").tap()
+            p.get_by_role("button", name="Top view", pressed=True).wait_for()
+            self.assertEqual(draft, p.evaluate("localStorage.getItem('forge.draft')"))
             for width, height in ((320, 660), (667, 375), (440, 956)):
                 p.set_viewport_size({"width": width, "height": height})
+                reset = p.get_by_role("button", name="Reset view").bounding_box()
+                self.assertLessEqual(reset["x"] + reset["width"], width)
                 for offset in ("0", "e.scrollHeight"):
                     p.locator("#page").evaluate(f"e=>e.scrollTop={offset}")
                     actions = p.locator(".actionbar").bounding_box()

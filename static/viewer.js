@@ -116,7 +116,7 @@ function orient(src, rotation, out = new Float32Array(src.length)) {
 }
 
 // Shared input and sizing. Redraw on demand instead of keeping a phone GPU active.
-function stage(container, model, paint) {
+function stage(container, model, paint, onFace) {
   const box = document.createElement('div'),
     bed = document.createElement('canvas')
   Object.assign(box.style, {
@@ -152,12 +152,18 @@ function stage(container, model, paint) {
   const state = { yaw: 0, pitch: 0, zoom: 1, x: 0, y: 0, whole: false }
   const ctx = bed.getContext('2d')
   let frame,
+    lastFace,
     dead = false
   function draw() {
     frame = 0
     const w = box.clientWidth,
       h = box.clientHeight
     if (!w || !h || dead) return
+    const face = state.pitch === Math.PI / 2 ? 'top' : state.pitch === -Math.PI / 2 ? 'bottom' : ''
+    if (face !== lastFace) {
+      lastFace = face
+      onFace?.(face)
+    }
     const ratio = Math.min(
       window.devicePixelRatio || 1,
       2.5,
@@ -179,7 +185,9 @@ function stage(container, model, paint) {
     if (!dead && !frame) frame = requestAnimationFrame(draw)
   }
   function view(name) {
-    const [yaw, pitch] = { top: [0, 90], front: [0, 0], side: [90, 0], iso: [28, 31] }[name] || [28, 31]
+    const [yaw, pitch] = {
+      top: [0, 90], bottom: [0, -90], front: [0, 0], side: [90, 0], iso: [28, 31],
+    }[name] || [28, 31]
     Object.assign(state, { yaw: rad(yaw), pitch: rad(pitch), x: 0, y: 0, zoom: 1, whole: false })
     invalidate()
   }
@@ -204,7 +212,7 @@ function stage(container, model, paint) {
       state.y += y
     } else {
       state.yaw -= x * 0.011
-      state.pitch = clamp(state.pitch + y * 0.009, 0, Math.PI / 2)
+      state.pitch = clamp(state.pitch + y * 0.009, -Math.PI / 2, Math.PI / 2)
     }
     invalidate()
   }
@@ -404,7 +412,7 @@ const meshFragment = `#version 300 es
 precision highp float;
 in vec3 pos;
 uniform vec3 pigment, eye, key, rim;
-uniform float modelHeight;
+uniform float modelHeight, lightZ;
 out vec4 color;
 void main(){
   vec3 n=normalize(cross(dFdx(pos),dFdy(pos)));
@@ -412,8 +420,8 @@ void main(){
   float bounce=max(0.,dot(n,rim));
   float gloss=pow(max(0.,dot(n,normalize(key+eye))),22.);
   float edge=pow(1.-clamp(dot(n,eye),0.,1.),3.);
-  float floorAO=1.-.30*exp(-max(0.,pos.z)/modelHeight*32.);
-  vec3 plastic=pigment*(.49+.18*n.z+.66*diffuse+.38*bounce);
+  float floorAO=1.-.30*max(0.,lightZ)*exp(-max(0.,pos.z)/modelHeight*32.);
+  vec3 plastic=pigment*(.49+.18*n.z*lightZ+.66*diffuse+.38*bounce);
   plastic+=vec3(1.,.94,.82)*(.19*gloss+.12*bounce*bounce+.07*edge+.09*diffuse*diffuse);
   // A slight stippled finish keeps large flat faces readable.
   float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00583))))-.5;
@@ -517,12 +525,15 @@ function gpuRenderer(canvas, gl) {
       cached = size
     }
     const span = Math.hypot(...size) || 1
-    const light = (r, f, z) => unit([r * right[0] + f * right[1], r * right[1] - f * right[0], z])
+    // Bring the lights under the model as the camera passes below the plate.
+    const lightZ = 1 - 2 * clamp(-eye[2] * 2, 0, 1)
+    const light = (r, f, z) => unit([r * right[0] + f * right[1], r * right[1] - f * right[0], z * lightZ])
     gl.uniform2f(mesh.at('center'), (2 * x) / w - 1, 1 - (2 * y) / h)
     gl.uniform3fv(mesh.at('right'), times(right, (2 * s) / w))
     gl.uniform3fv(mesh.at('up'), times(up, (2 * s) / h))
     gl.uniform3fv(mesh.at('towards'), times(eye, -0.96 / span))
     gl.uniform3fv(mesh.at('eye'), eye)
+    gl.uniform1f(mesh.at('lightZ'), lightZ)
     gl.uniform3fv(mesh.at('key'), light(-0.62, 0.58, 0.97))
     gl.uniform3fv(mesh.at('rim'), light(0.9, -0.86, 0.46))
     gl.uniform1f(mesh.at('modelHeight'), size[2] || 1)
@@ -722,7 +733,7 @@ export function mountModel(container, url, options = {}) {
     appliedRotation,
     loading = true,
     dead = false
-  const stageUI = stage(container, true, paint)
+  const stageUI = stage(container, true, paint, options.onFace)
   const note = document.createElement('span')
   Object.assign(note.style, {
     position: 'absolute',
@@ -807,7 +818,10 @@ export function mountModel(container, url, options = {}) {
     const center = fullCenter + (cp * sz * 0.5 - fullCenter) * blend
     const x = w / 2 + state.x,
       y = h / 2 + state.y + center * px
-    drawSheet(ctx, plate, x, y, px, right, up, shadow, [sx, sy])
+    // Hide the separate bed canvas too. Some compositors retain its last grid
+    // during a drag. The fallback draws the model into this same canvas.
+    ctx.canvas.hidden = !!gpu && pitch <= 0
+    if (pitch > 0) drawSheet(ctx, plate, x, y, px, right, up, shadow, [sx, sy])
     if (!model) return
     const params = { ...model, w, h, x, y, s: px * factor(), right, up, eye, tint: rgb(opts.color) }
     if (gpu) {
@@ -874,7 +888,7 @@ export function mountLayer(container, options = {}) {
     extent,
     dead = false
   const opts = { ...options }
-  const stageUI = stage(container, false, paint)
+  const stageUI = stage(container, false, paint, options.onFace)
   const note = document.createElement('span')
   Object.assign(note.style, {
     position: 'absolute',
@@ -948,21 +962,26 @@ export function mountLayer(container, options = {}) {
       cx = (x0 + x1) * 0.5
       cy = (y0 + y1) * 0.5
     }
+    // Looking up from the front reverses Y, just like the model's bottom view.
+    const below = state.pitch < 0
     const px = fit * state.zoom,
+      screenY = below ? px : -px,
       originX = w / 2 + state.x - px * cx,
-      originY = h / 2 + state.y + px * cy
-    drawSheet(
-      ctx,
-      plate,
-      originX + (px * plate.w) / 2,
-      originY - (px * plate.d) / 2,
-      px,
-      [1, 0, 0],
-      [0, 1, 0],
-    )
+      originY = h / 2 + state.y - screenY * cy
+    if (!below) {
+      drawSheet(
+        ctx,
+        plate,
+        originX + (px * plate.w) / 2,
+        originY - (px * plate.d) / 2,
+        px,
+        [1, 0, 0],
+        [0, 1, 0],
+      )
+    }
     ctx.save()
     ctx.translate(originX, originY)
-    ctx.scale(px, -px)
+    ctx.scale(px, screenY)
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
     const diameter = clamp(+opts.lineWidth || 0.42, 0.05, 2)
@@ -980,12 +999,13 @@ export function mountLayer(container, options = {}) {
     ctx.restore()
   }
   update()
-  const { reset, fitBed, zoom } = stageUI
+  const { reset, fitBed, zoom, view } = stageUI
   return {
     update,
     reset,
     fitBed,
     zoom,
+    view,
     dispose() {
       dead = true
       stageUI.dispose()

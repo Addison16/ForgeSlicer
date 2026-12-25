@@ -1,8 +1,11 @@
 """Optional browser regression tests. Set CHROMIUM_BIN or install Playwright Chromium."""
 
+import io
 import os
 import unittest
 from pathlib import Path
+
+from PIL import Image
 
 try:
     from playwright.sync_api import sync_playwright
@@ -120,6 +123,54 @@ class ViewerTest(unittest.TestCase):
         gesture("touchEnd", 0)
         self.assertNotEqual(before, self.capture())
         self.assertEqual(dims, p.evaluate("v.bounds()"))
+
+    def test_bottom_view_and_orbit_below_bed(self):
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                p = self.open(fallback=fallback)
+                self.assertTrue(p.evaluate("model()"))
+                dims = p.evaluate("v.bounds()")
+                p.evaluate("v.view('top')")
+                top = self.capture()
+                p.evaluate("v.view('bottom')")
+                bottom = self.capture()
+                # The comb's center slot opens upward from above and downward from below.
+                for shot, solid, slot in [(top, .55, .45), (bottom, .45, .55)]:
+                    with Image.open(io.BytesIO(shot)) as im:
+                        self.assertGreater(im.getpixel((im.width // 2, int(im.height * solid)))[0], 150)
+                        self.assertLess(im.getpixel((im.width // 2, int(im.height * slot)))[0], 100)
+                self.assertEqual(p.locator("canvas:visible").count(), 1)
+                p.evaluate("v.view('front')")
+                p.mouse.move(175, 220)
+                p.mouse.down()
+                p.mouse.move(175, 20, steps=3)
+                p.mouse.up()
+                self.assertEqual(bottom, self.capture())
+                self.assertEqual(p.locator("canvas:visible").count(), 1)
+                self.assertEqual(dims, p.evaluate("v.bounds()"))
+                p.evaluate("v.view('top')")
+                self.assertEqual(top, self.capture())
+
+    def test_layer_bottom_flips_y_and_survives_layer_changes(self):
+        p = self.open()
+        p.evaluate("""window.v=viewer.mountLayer(document.querySelector('#box'),{
+          segments:[[100,100,120,100],[100,100,100,120]],lineWidth:1
+        })""")
+        # The horizontal leg of this L changes sides, the vertical leg stays on the left.
+        def edges():
+            with Image.open(io.BytesIO(self.capture())) as im:
+                return [
+                    im.getpixel((int(im.width * x), int(im.height * y)))[0] > 150
+                    for x, y in [(.5, .115), (.5, .885), (.225, .5), (.775, .5)]
+                ]
+
+        self.assertEqual(edges(), [False, True, True, False])
+        p.evaluate("v.view('bottom')")
+        self.assertEqual(edges(), [True, False, True, False])
+        p.evaluate("v.update({segments:[[100,100,120,100]]})")
+        self.assertEqual(edges(), [True, False, False, False])
+        p.locator("[role=application]").press("Home")
+        self.assertEqual(edges(), [False, True, False, False])
 
     def test_canvas_fallback_and_stale_load(self):
         p = self.open(fallback=True)

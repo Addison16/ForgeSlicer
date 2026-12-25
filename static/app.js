@@ -845,6 +845,20 @@ function sliceSettings() {
   ${btn('export-project','Export editable 3MF','file-box','wide gap')}
   ${!db.slicer ? note('OrcaSlicer is missing on this server. Check ORCA_BIN.', 'triangle-alert', 'warn') : ''}`
 }
+function viewTools(model = false) {
+  return `<div class="tools">
+    <div class="view-faces" role="group" aria-label="Preview direction">
+      ${btn('view', 'Top', '', '', 'top', 'aria-label="Top view" aria-pressed="false"')}
+      ${btn('view', 'Bottom', '', '', 'bottom', 'aria-label="Bottom view" aria-pressed="false"')}
+    </div>
+    ${ib('view', 'scan-line', 'Fit bed', 'bed')}
+    ${model ? ib('view', 'box', 'Isometric', 'iso') : ''}
+    ${ib('view', 'rotate-ccw', 'Reset view', 'reset')}
+  </div>`
+}
+function showFace(face) {
+  for (const button of $$('.view-faces button')) button.setAttribute('aria-pressed', button.dataset.v === face)
+}
 function prepare() {
   const m = draft && find('models', draft.model)
   if (!m) {
@@ -865,7 +879,6 @@ function prepare() {
     `<form id="slice-form" class="studio"><div class="stage">
     <div class="viewport"><div id="model"></div>
     <span class="overlay">${ma.width} × ${ma.depth} mm</span>
-    <div class="tools">${ib('view', 'scan-line', 'Fit bed', 'bed') + ib('view', 'box', 'Isometric', 'iso') + ib('view', 'focus', 'Top view', 'top') + ib('view', 'rotate-ccw', 'Reset view', 'reset')}</div>
     <div class="swatches">${[
       ...new Set([
         /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : '#ff742b',
@@ -889,13 +902,15 @@ function prepare() {
         ),
       )
       .join('')}</div>
-    </div><div class="below"><span id="fitmsg"></span><span id="dims"></span></div>
-    <details class="annotation"><summary>${i('info', 15)} Model notes & gestures</summary><p>Drag to orbit. Pinch to zoom. Use Move & scale to change the actual print.</p>${m.description ? `<p>${esc(m.description)}</p>` : ''}</details>
+    </div>${viewTools(true)}
+    <div class="below"><span id="fitmsg"></span><span id="dims"></span></div>
+    <details class="annotation"><summary>${i('info', 15)} Model notes & gestures</summary><p>Drag to orbit or tap Bottom to look underneath. Pinch to zoom. These controls only move the camera. Use Move & scale to change the print.</p>${m.description ? `<p>${esc(m.description)}</p>` : ''}</details>
     </div><div id="config">${sliceSettings()}</div>
     <div class="actionbar"><button type="button" class="infill-jump" data-action="jump-infill" aria-controls="infill-controls"><small><span id="infill-summary"></span> ${i('pencil', 13)}</small><strong id="summary"></strong></button><button class="primary" type="submit" id="slice">${i('layers')}Slice plate</button></div>
     </form>`
   viewer = mountModel($('#model'), '/api/models/' + m.id + '/preview?' + params({ plate: draft.plate }), {
     ...ma,
+    onFace: showFace,
     scale: draft.scale,
     rotate: draft.rotate,
     color: draft.color,
@@ -1100,8 +1115,9 @@ function review() {
   page.innerHTML =
     html +
     `<div class="studio"><div class="stage">
-  <div class="viewport layer"><div id="layer"></div><span id="z" class="overlay">Toolpath</span><div class="tools">${ib('view', 'scan-line', 'Fit bed', 'bed') + ib('view', 'rotate-ccw', 'Reset view', 'reset')}</div></div>
-  <div class="below"><strong id="level"></strong><span id="layerhint">Extrusion paths</span></div>
+  <div class="viewport layer"><div id="layer"></div></div>
+  ${viewTools()}
+  <div class="below"><strong id="level"></strong><span id="z">Toolpath</span><span id="layerhint">Extrusion paths</span></div>
   <div class="row scrub">${ib('step', 'minus', 'Previous layer', -1)}<input type="range" min="1" max="${stats.layers}" step="1" value="1" id="slider" aria-label="Layer">${ib('step', 'plus', 'Next layer', 1)}</div>
   </div>
   <div><div class="stats">${stat('clock', 'Print time', duration(stats.time_seconds)) + stat('cable', 'Material', fmt(stats.grams) + ' g') + stat('coins', 'Cost', '$' + Number(stats.cost).toFixed(2))}</div>
@@ -1132,7 +1148,7 @@ function review() {
   ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
   <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
   </div></div>`
-  layerView = mountLayer($('#layer'), ma)
+  layerView = mountLayer($('#layer'), { ...ma, onFace: showFace })
   loadLayer(0)
   checkSpool(j)
 }
