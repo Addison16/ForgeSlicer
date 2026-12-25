@@ -134,6 +134,11 @@ class Mobile(unittest.TestCase):
             f'[data-action="{action}"]' + (f'[data-v="{val}"]' if val is not None else "")
         ).first.click()
 
+    def shot(self, name):
+        """Save a picture for review when FORGE_TEST_SHOTS names a folder."""
+        if folder := os.getenv("FORGE_TEST_SHOTS"):
+            self.p.screenshot(path=str(Path(folder) / f"{name}.png"))
+
     def reload_settings(self):
         """Reload between background requests. WebKit reports an interrupted one as a page error."""
         self.act("pick-printer")  # Settings doesn't poll for updates behind an open sheet.
@@ -1299,6 +1304,74 @@ class Mobile(unittest.TestCase):
         self.act("control", "cancel")
         self.act("confirm")
         p.wait_for_selector("[data-v=pause]", state="hidden")
+        self.assertFalse(self.errors)
+
+    def test_print_results(self):
+        p = self.p
+        port = local_port()
+        sim = self.start(
+            port, "/server/webcams/list", "tools.simulator", "--port", str(port), "--duration", "4"
+        )
+        self.act("pick-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "Studio simulator")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector("#camera")
+        p.click('nav a[href="#jobs"]')
+        self.act("print-totals")
+        p.get_by_text("Results appear after a print").wait_for()
+        p.locator('#sheet [data-action="close"]').first.click()
+        p.click('nav a[href="#discover"]')
+        self.act("sample", "axis")
+        self.act("open-model")
+        p.wait_for_selector("#fitmsg.good")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        start = p.locator('[data-action="transfer"][data-v="start"]')
+        self.assertEqual(start.inner_text(), "Print")
+        self.assertEqual(p.locator("#print-results").inner_text(), "")
+
+        def confirm():
+            self.assertTrue(p.locator("#transfer button").is_disabled())
+            for box in p.locator("#transfer input").all():
+                box.check()
+            p.click("#transfer button")
+
+        start.click()
+        confirm()
+        # A finished print offers the same confirmed start from Live.
+        p.locator('[data-action="print-again"]').click(timeout=20000)
+        p.wait_for_selector("#transfer")
+        self.assertIn("Studio simulator", p.locator("#sheet").inner_text())
+        p.locator('#sheet [data-action="close"]').first.click()
+        # The open job picks up the result without a reload or a jump in the preview.
+        self.act("step", "1")
+        p.get_by_text("Z 0.4 mm", exact=True).wait_for()
+        p.wait_for_selector("#print-results .pill.complete", timeout=30000)
+        self.assertEqual(p.locator("#level").inner_text(), "Layer 2 / 100")
+        self.assertIn("estimated", p.locator("#print-results").inner_text())
+        self.assertEqual(start.inner_text(), "Print again")
+        start.click()
+        confirm()
+        p.wait_for_selector("[data-v=pause]")
+        self.act("control", "cancel")
+        self.act("confirm")
+        p.click('nav a[href="#jobs"]')
+        self.act("job-filter", "printed")
+        p.locator(".job").first.click()
+        # Live knows at once. The saved result follows on the next history check.
+        p.wait_for_selector("#print-results .pill.cancelled", timeout=30000)
+        p.click("#print-results summary")
+        self.assertEqual(p.locator("#print-results .print-result:visible").count(), 2)
+        self.assertLessEqual(
+            p.evaluate("document.documentElement.scrollWidth"), p.evaluate("innerWidth")
+        )
+        self.shot("result-job")
+        p.click('nav a[href="#jobs"]')
+        self.act("print-totals")
+        totals = p.locator('#sheet [data-material="PLA"]').inner_text()
+        self.assertIn("50% finished", totals)
+        self.shot("result-totals")
         self.assertFalse(self.errors)
 
     def test_partial_search_retry_and_library(self):

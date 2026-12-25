@@ -39,6 +39,7 @@ from . import (
     password,
     plugins,
     print_code,
+    results,
     sources,
     spools,
     studio,
@@ -186,6 +187,8 @@ async def lifespan(app):
         if session["expires"] < time.time():
             remove("sessions", session["id"])
     task = asyncio.create_task(worker_loop())
+    app.state.results = results.Recorder(locks, lambda config: Printer(config))
+    recorder = asyncio.create_task(app.state.results.run())
     alerts = asyncio.create_task(monitor.run())
     update_task = asyncio.create_task(updates.daily())
     app.state.library = manyfold.Library()
@@ -201,7 +204,10 @@ async def lifespan(app):
         update_task.cancel()
         alerts.cancel()
         task.cancel()
-        await asyncio.gather(task, alerts, update_task, refresh_library, return_exceptions=True)
+        recorder.cancel()
+        await asyncio.gather(
+            task, recorder, alerts, update_task, refresh_library, return_exceptions=True
+        )
         await bambu.disconnect_all()
         studio.close_relay()
         await desktop_runtime.shutdown()
@@ -1346,6 +1352,7 @@ async def send(key: str, b: Send):
             await client.start(filename, result["checksum"])
             event["state"] = "started"
             put("jobs", job)
+            app.state.results.wake.set()
         return event
 
 

@@ -38,10 +38,39 @@ class Machine:
     speed: int = 100
     light: bool = True
     layers: int = 120
+    filament: float = 0
+    prints: list = field(default_factory=list)
     messages: deque = field(default_factory=lambda: deque(maxlen=100))
 
     def log(self, message, kind="response"):
         self.messages.append(dict(time=time.time(), type=kind, message=message))
+
+    def begin(self):
+        self.elapsed = self.advanced = 0
+        self.state = "printing"
+        self.prints.append(
+            dict(
+                job_id=f"{len(self.prints) + 1:06X}",
+                filename=self.name,
+                status="in_progress",
+                start_time=time.time(),
+                end_time=None,
+            )
+        )
+
+    def record(self):
+        """Keep the newest history entry in step with the simulated print."""
+        if not self.prints or self.prints[-1]["status"] != "in_progress":
+            return
+        row = self.prints[-1]
+        row.update(
+            print_duration=self.elapsed,
+            total_duration=self.elapsed,
+            filament_used=self.progress * self.filament,
+        )
+        ended = {"complete": "completed", "cancelled": "cancelled", "shutdown": "klippy_shutdown"}
+        if self.state in ended:
+            row.update(status=ended[self.state], end_time=time.time())
 
     def tick(self):
         now = time.monotonic()
@@ -53,6 +82,7 @@ class Machine:
                 self.state = "complete"
                 self.log("// Simulated print complete")
         self.last = now
+        self.record()
 
     @property
     def progress(self):
@@ -165,6 +195,12 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
         jobs = [{"filename": "example.gcode", "job_id": "42"}] if machine.queue else []
         return {"result": {"queued_jobs": jobs, "queue_state": "paused"}}
 
+    @app.get("/server/history/list")
+    async def history(limit: int = 50, start: int = 0, order: str = "desc"):
+        machine.tick()
+        rows = machine.prints[::-1] if order == "desc" else machine.prints
+        return {"result": {"count": len(rows), "jobs": rows[start : start + limit]}}
+
     @app.get("/server/webcams/list")
     async def cameras():
         cams = (
@@ -224,6 +260,8 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
             raise HTTPException(422)
         layers = re.search(rb"SET_PRINT_STATS_INFO TOTAL_LAYER=(\d{1,7})", data[:65536])
         machine.layers = max(1, int(layers[1])) if layers else 120
+        used = re.search(rb"^; filament used \[mm\] = ([\d.]{1,12})", data, re.M)
+        machine.filament = float(used[1]) if used else 1000.0
         machine.name = file.filename
         machine.file = data
         return {
@@ -249,8 +287,7 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
             raise HTTPException(404)
         if machine.state not in ("standby", "complete", "cancelled") or machine.queue:
             raise HTTPException(409)
-        machine.elapsed = machine.advanced = 0
-        machine.state = "printing"
+        machine.begin()
         machine.log("// Simulated print started")
         return {"result": "ok"}
 
@@ -266,6 +303,7 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
         if (action, machine.state) not in states:
             raise HTTPException(409)
         machine.state = states[action, machine.state]
+        machine.record()
         machine.log("// Simulated print " + machine.state)
         return {"result": "ok"}
 
@@ -286,6 +324,7 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
     async def stop():
         machine.tick()
         machine.state = "shutdown"
+        machine.record()
         machine.log("!! Simulator shutdown")
         return {"result": "ok"}
 

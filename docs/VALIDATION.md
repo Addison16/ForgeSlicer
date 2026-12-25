@@ -1,4 +1,10 @@
-# ForgeSlice 0.6.10 verification
+# ForgeSlice 0.7.0 verification
+
+- Unit tests cover matching by filename, reprints, unconfirmed starts, paging, offline printers, a job deleted during a check, malformed history and every documented Moonraker status. The simulator now records a print history.
+- A phone-sized browser slices with OrcaSlicer, prints to the simulator, repeats the print from Live through the usual confirmation, cancels it and checks both results and the totals. It also checks that a new result leaves the layer preview in place.
+- Results from a physical printer remain a deployment check. Compare one finished print with the history in Fluidd.
+
+## ForgeSlice 0.6.10 verification
 
 - The Docker check blocks the desktop WebSocket in a phone-sized WebKit browser and requires the Bambu guide, a live Orca canvas with multiple colors, and release of the single controller on exit. Chromium checks the normal WebSocket path on Compose and standalone installations.
 - API tests cover session ownership, origin checks, a private HTTPS proxy, overlapping controllers, update locks, invalid and expired connections, input size, binary output and cleanup. These tests use disposable accounts and never enter Bambu credentials.
