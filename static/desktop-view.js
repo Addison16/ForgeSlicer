@@ -20,7 +20,8 @@ export function desktopView(view) {
     Object.assign(surface.style, {
       left: left + 'px', top: top + 'px', width: W * scale + 'px', height: H * scale + 'px',
     })
-    zoom.textContent = scale > fit ? 'Fit' : 'Zoom'
+    const label = scale > fit ? 'Fit' : 'Zoom'
+    if (zoom.textContent !== label) zoom.textContent = label
   }
   function inputMode(useDirect) {
     direct = useDirect
@@ -47,9 +48,16 @@ export function desktopView(view) {
     if (manual && Number.isFinite(x)) place(scale, x, y)
     else frame()
   }
-  const observer = new ResizeObserver(() => {
+  let resizeFrame = null
+  function remeasure() {
+    resizeFrame = null
     // A queued notification after focus must not cancel the first tap.
     if (width !== view.clientWidth || height !== view.clientHeight) resize()
+  }
+  const observer = new ResizeObserver(() => {
+    // Avoid changing the canvas or toolbar inside WebKit's resize delivery.
+    // Rotation and the software keyboard can cause several changes per frame.
+    if (resizeFrame === null) resizeFrame = requestAnimationFrame(remeasure)
   })
   observer.observe(view)
   resize()
@@ -164,6 +172,7 @@ export function desktopView(view) {
     destroy() {
       cancel()
       observer.disconnect()
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame)
     },
   }
 }
