@@ -29,6 +29,22 @@ def expect_pixels(page):
     )
 
 
+def check_frame(page, area):
+    """The full active Orca dialog must fit inside the mobile viewport."""
+    page.wait_for_selector(f'#desk-surface[data-focus="{area}"]')
+    state = page.request.get("http://127.0.0.1:8486/api/studio/plugins").json()
+    assert state.get("dialog") == area, state.get("dialog")
+    print(f"Checking {area} at {state['bounds']}", flush=True)
+    page.wait_for_function("""([x,y,w,h]) => {
+        const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
+        const view = document.querySelector('#desktop-view').getBoundingClientRect()
+        return box.width > 0 && box.left + box.width*x/1360 >= view.left - 2 &&
+            box.top + box.height*y/864 >= view.top - 2 &&
+            box.left + box.width*(x+w)/1360 <= view.right + 2 &&
+            box.top + box.height*(y+h)/864 <= view.bottom + 2
+    }""", arg=state["bounds"])
+
+
 def blocked_websocket(browser, password):
     """Require real noVNC pixels and Bambu guidance with the upgrade blocked."""
     page = browser.new_page(viewport={"width": 440, "height": 956}, is_mobile=True, has_touch=True)
@@ -167,29 +183,28 @@ with sync_playwright() as pw:
     page.set_viewport_size({"width": 844, "height": 390})
     page.click("[data-action=zoom]")
     page.click("[data-action=guide-end]")
-    # A fresh profile starts behind the real Orca setup wizard. Verify both
-    # views on noVNC without selecting a region or approving any plug-in.
+    # A clean container can show an Orca message before the wizard. Test the
+    # actual foreground window and dismiss the message only in this fixture.
     page.set_viewport_size({"width": 390, "height": 844})
     page.click("[data-action=studio]")
     page.click("[data-action=bambu-account]")
+    page.wait_for_selector('#desk-surface:is([data-focus="prompt"],[data-focus="wizard"])')
+    if page.locator('#desk-surface[data-focus="prompt"]').count():
+        check_frame(page, "prompt")
+        page.tap('[data-action=bambu-step][data-v=corner]')
+        page.wait_for_selector('#desk-surface[data-focus="corner"]')
+        page.tap('[data-action=bambu-step][data-v=prompt]')
+        check_frame(page, "prompt")
+        page.tap('[data-action=desk-key][data-v="65307"]')
     expect(page.locator("#desk-coach")).to_contain_text("setup wizard", timeout=30000)
     expect(page.locator('[data-action="guide-key"]')).to_have_count(0)
-    page.wait_for_selector('#desk-surface[data-focus="wizard"]')
-    bounds = page.request.get("http://127.0.0.1:8486/api/studio/plugins").json()["bounds"]
-    page.wait_for_function("""([x,y,w,h]) => {
-        const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
-        const view = document.querySelector('#desktop-view').getBoundingClientRect()
-        return box.width > 0 && box.left + box.width*x/1360 >= view.left - 2 &&
-            box.top + box.height*y/864 >= view.top - 2 &&
-            box.left + box.width*(x+w)/1360 <= view.right + 2 &&
-            box.top + box.height*(y+h)/864 <= view.bottom + 2
-    }""", arg=bounds)
+    check_frame(page, "wizard")
     page.tap('[data-action=bambu-step][data-v=next]')
     page.wait_for_function("""() =>
         document.querySelector('#desktop-view canvas').getBoundingClientRect().width > innerWidth*2
     """)
     page.tap('[data-action=bambu-step][data-v=setup]')
-    page.wait_for_selector('#desk-surface[data-focus="wizard"]')
+    check_frame(page, "wizard")
     page.click("[data-action=guide-end]")
     expect(page.locator("#desk-status")).to_have_text("Orca desktop")
     page.click("[data-action=exchange]")
