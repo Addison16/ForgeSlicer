@@ -1,5 +1,6 @@
 import { pluginGuide } from './plugin-guide.js'
 import { bambuAccount } from './bambu.js'
+import { desktopView } from './desktop-view.js'
 import { DesktopChannel } from './desktop-channel.js'
 
 // Mobile extension manager, opt-in host updates and a single authenticated desktop.
@@ -28,6 +29,7 @@ export function workshop(ui) {
     navTo,
   } = ui
   let screen,
+    viewport,
     timer,
     keyboard,
     connectTimeout,
@@ -76,6 +78,8 @@ export function workshop(ui) {
     clearInterval(timer)
     clearTimeout(connectTimeout)
     keyboard?.abort()
+    viewport?.destroy()
+    viewport = null
     bambu.pause()
     const client = screen
     screen = null
@@ -449,14 +453,8 @@ export function workshop(ui) {
       if (cp >= 32) screen.sendKey(cp < 256 ? cp : 0x1000000 + cp)
     }
   }
-  function focusDesktop(area = '') {
-    const surface = $('#desk-surface')
-    if (!screen || !surface) return
-    screen.dragViewport = false
-    screen.clipViewport = false
-    screen.scaleViewport = true
-    surface.dataset.focus = area
-    $('[data-action="zoom"]').innerHTML = area ? i('focus') + 'Fit' : i('expand') + 'Zoom'
+  function focusDesktop(area, bounds) {
+    viewport?.focus(area, bounds)
   }
   function fitKeyboard(field) {
     const viewport = window.visualViewport
@@ -483,7 +481,10 @@ export function workshop(ui) {
       '<div class="studio-screen"><div class="studio-bar">' +
       ib('leave-studio', 'arrow-left', 'Disconnect') +
       '<span class="grow truncate" id="desk-status">Connecting…</span>' +
-      btn('zoom', 'Zoom', 'expand', 'compact') +
+      btn('desk-mode', 'Pan', '', 'compact', '', 'aria-label="Pan the view" aria-pressed="false"') +
+      ib('desk-scale', 'minus', 'Zoom out', 'out') +
+      btn('zoom', 'Zoom', '', 'compact') +
+      ib('desk-scale', 'plus', 'Zoom in', 'in') +
       ib('exchange', 'folder-open', 'Exchange models') +
       ib('studio', 'circle-help', 'Plug-in help') +
       '</div><div id="desktop-view"><div id="desk-surface"></div></div><div><div id="desk-coach" aria-live="polite"></div><div class="studio-bar">' +
@@ -498,6 +499,9 @@ export function workshop(ui) {
       if (gen !== cycle || !$('#desk-status')) return
       clearTimeout(connectTimeout)
       bambu.pause()
+      viewport?.destroy()
+      viewport = null
+      $('#desk-coach').replaceChildren()
       $('#desk-type').value = ''
       $('#desk-type').disabled = true
       screen = null
@@ -555,7 +559,8 @@ export function workshop(ui) {
           connected = true
           $('#desk-status').textContent = 'Orca desktop'
           $('#desk-type').disabled = false
-          toast('Orca desktop ready')
+          $('#desktop-view').insertAdjacentHTML('beforeend', '<div id="desk-pan" hidden></div>')
+          viewport = desktopView($('#desktop-view'))
           bambu.mount()
           if (projectPath) toast('Choose File → Open, then the folder button → Type project path.')
         })
@@ -569,6 +574,9 @@ export function workshop(ui) {
     attempt()
     const field = $('#desk-type')
     fitKeyboard(field)
+    // Keep the phone keyboard open when advancing to the next Orca field.
+    for (const key of document.querySelectorAll('[data-action="desk-key"]'))
+      key.addEventListener('pointerdown', e => e.preventDefault())
     field.addEventListener('input', (e) => {
       if (!screen || e.isComposing) return
       if (e.inputType === 'deleteContentBackward') screen.sendKey(65288)
@@ -724,15 +732,9 @@ export function workshop(ui) {
       'desk-path': () => locationField('/exchange/'),
       'desk-file': () => locationField(projectPath),
       'desk-key': (id) => screen?.sendKey(+id),
-      zoom: (_, b) => {
-        if (!screen) return
-        if ($('#desk-surface')?.dataset.focus) return focusDesktop()
-        const zoom = screen.scaleViewport
-        screen.scaleViewport = !zoom
-        screen.clipViewport = zoom
-        screen.dragViewport = zoom
-        b.innerHTML = i(zoom ? 'focus' : 'expand') + (zoom ? 'Fit' : 'Zoom')
-      },
+      zoom: () => viewport?.toggle(),
+      'desk-scale': value => viewport?.adjust(value === 'in' ? 1.5 : 1 / 1.5),
+      'desk-mode': () => viewport?.mode(),
     },
   }
 }

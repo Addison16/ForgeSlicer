@@ -6,7 +6,7 @@ const cloud = [
 const permissions = 'Review permissions. Wait for Activated, then expand the row and check that the feature is enabled.'
 const restart = 'Save your work and quit Orca. Once the desktop restarts, tap Reconnect.'
 const online = ['Show Bambu Cloud', 'With the main Orca window focused, open Preferences → Online. Under Cloud Providers, tick Enable Bambu Cloud.', 'prefs']
-const signIn = ['Connect your printer', 'On Home, expand Bambu Cloud and tap Login. Choose your Bambu profile in Prepare, then check the printer name and status in Device.']
+const signIn = ['Connect your printer', 'On Home, expand Bambu Cloud and tap its Login, below Orca Cloud. Choose your Bambu profile in Prepare, then check the printer name and status in Device.']
 const steps = {
   cloud: [...cloud,
     ['Download & activate', 'Tick Activate beside a trusted plug-in. Orca installs it for you. ' + permissions],
@@ -135,7 +135,7 @@ export function pluginGuide(ui, menu, hub) {
   function content(key, state, term) {
     const ready = state === 'ready'
     const action = ready
-      ? btn('connect-studio', key === 'bambu' ? 'Open Bambu sign-in' : key ? 'Guide me in Orca' : $('#desktop-view') ? 'Return to desktop' : 'Open desktop', 'monitor', 'wide primary', key)
+      ? btn('connect-studio', key === 'bambu' ? 'Show Bambu setup' : key ? 'Guide me in Orca' : $('#desktop-view') ? 'Return to desktop' : 'Open desktop', 'monitor', 'wide primary', key)
       : desktopStatus(key, state)
     const start = key === 'maker' ? makerActions(term) + '<h3>Inside Orca</h3>' +
       (ready ? btn('connect-studio', handoff(term) ? 'Search in Orca' : 'Use installed tab', 'search', 'wide', 'browse') : '') :

@@ -13,7 +13,12 @@ from pathlib import Path
 SNAPSHOT = "desktop-plugins.json"
 LIMIT = 64
 SETUP_HINTS = {"wizard", "stealth", "panel", "cloud", "home", "network"}
-DIALOGS = {"Login": "login", "Preferences": "preferences"}
+DIALOGS = {
+    "Login": "login", "Preferences": "preferences", "Setup Wizard": "wizard",
+    "Configuration Wizard": "wizard", "Downloading Bambu Network Plug-in": "download",
+    "OrcaSlicer": "prompt",
+}
+DISPLAY = (1360, 864)  # docker/desktop.sh
 
 
 def _object(path, fresh=False, *, preferences=False):
@@ -55,6 +60,9 @@ def _bambu_hint(config):
     if app.get("hide_login_side_panel") in (True, "true", "1"):
         return "panel"
     providers = app.get("cloud_providers")
+    # A new 2.5.4 profile can finish setup without writing cloud_providers.
+    if providers is None and isinstance(guide, dict) and guide.get("finish") in (True, "true", "1"):
+        return "cloud"
     if isinstance(providers, str):
         if "bbl" not in providers.split(";"):
             return "cloud"
@@ -64,23 +72,44 @@ def _bambu_hint(config):
     return None
 
 
-def _dialog():
-    # No screen scraping or input automation. Match only the two standard Orca dialogs.
+def _bounds(value):
+    # Also validate snapshots from a separate, potentially older studio container.
+    if isinstance(value, list) and len(value) == 4 and all(type(n) is int for n in value):
+        x, y, w, h = value
+        if 0 <= x < x + w <= DISPLAY[0] and 0 <= y < y + h <= DISPLAY[1]:
+            return value
+    return None
+
+
+def _active_window():
+    # The main window can be anywhere, including behind a modal. Never export
+    # window titles (they can include project names), IDs or any window contents.
     try:
         result = subprocess.run(
-            [
-                "xdotool", "search", "--onlyvisible", "--limit", "1", "--name",
-                "^(Login|Preferences)$", "getwindowname",
-            ],
+            ["xdotool", "getactivewindow", "getwindowname", "getwindowgeometry", "--shell"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=1,
         )
-        if result.returncode:
-            return None
-        return DIALOGS.get(result.stdout.strip().decode("utf-8", "replace"))
+        match = re.fullmatch(
+            rb"([^\r\n]+)\nWINDOW=\d+\nX=(-?\d{1,5})\nY=(-?\d{1,5})\n"
+            rb"WIDTH=(\d{1,5})\nHEIGHT=(\d{1,5})\nSCREEN=0\n?",
+            result.stdout,
+        )
+        if result.returncode or not match:
+            return None, None
+        title = match[1].decode("utf-8", "replace")
+        dialog = DIALOGS.get(title)
+        if not dialog and not title.endswith(" - OrcaSlicer"):
+            return None, None
+        x, y, w, h = map(int, match.groups()[1:])
+        # Openbox decorates dialogs. xdotool includes a second frame offset
+        # on some builds. Include the title bar and clamp to the visible screen.
+        left, top = max(0, x - (4 if dialog else 0)), max(0, y - (52 if dialog else 0))
+        right, bottom = min(DISPLAY[0], x + w + 2), min(DISPLAY[1], y + h + 2)
+        return dialog, _bounds([left, top, right - left, bottom - top])
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return None, None
 
 
 def _entry(state):
@@ -146,10 +175,12 @@ def collect(home):
     return result
 
 
-def publish(home, wire, dialog=None):
+def publish(home, wire, dialog=None, bounds=None):
     data = collect(home)
     if dialog in DIALOGS.values():
         data["dialog"] = dialog
+    if _bounds(bounds):
+        data["bounds"] = bounds
     with tempfile.NamedTemporaryFile(dir=wire, mode="w", delete=False) as temp:
         json.dump(data, temp, ensure_ascii=False)
     os.replace(temp.name, wire / SNAPSHOT)
@@ -168,6 +199,8 @@ def inventory(wire):
     for key, choices in (("bambu_hint", SETUP_HINTS), ("dialog", DIALOGS.values())):
         if isinstance(data.get(key), str) and data[key] in choices:
             result[key] = data[key]
+    if bounds := _bounds(data.get("bounds")):
+        result["bounds"] = bounds
     return result
 
 
@@ -177,9 +210,9 @@ if __name__ == "__main__":
     last = -5
     while True:
         try:
-            current = _dialog()
+            current = _active_window()
             if current != previous or time.monotonic() - last >= 5:
-                publish(Path.home(), wire, current)
+                publish(Path.home(), wire, *current)
                 previous = current
                 last = time.monotonic()
         except OSError:
