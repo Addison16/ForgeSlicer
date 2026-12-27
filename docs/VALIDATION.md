@@ -1,6 +1,6 @@
 # ForgeSlice 0.6.12 verification
 
-- On a disposable installation, the desktop check frames any initial Orca message and uses the phone’s Esc control to dismiss it. It then frames the real setup wizard, magnifies the area around Next and returns to the wizard. No installation choices or account credentials are submitted.
+- Fresh Compose and standalone containers must reach the real Orca setup wizard without a certificate prompt. The phone check verifies that the wizard fits the viewport, magnifies the area around Next and returns to the wizard. No installation choices or account credentials are submitted.
 - Phone tests cover a main window in the lower-right corner, off-center Preferences, a plug-in message, Login, missing position data, repeated taps, pan, pinch, cancellation, orientation changes and the phone keyboard. API tests check that window titles and IDs stay private and invalid bounds are discarded.
 - To verify an account, use **Settings → Printers → Bambu Lab account** on a private connection. Check that the Bambu row is visible on Home, sign in using that row and confirm the expected device in Orca. The automated checks do not authenticate with Bambu Lab.
 

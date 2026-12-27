@@ -4,6 +4,7 @@ import os
 import secrets
 import subprocess
 import time
+from urllib.parse import urljoin
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
@@ -29,12 +30,14 @@ def expect_pixels(page):
     )
 
 
-def check_frame(page, area):
-    """The full active Orca dialog must fit inside the mobile viewport."""
-    page.wait_for_selector(f'#desk-surface[data-focus="{area}"]')
-    state = page.request.get("http://127.0.0.1:8486/api/studio/plugins").json()
-    assert state.get("dialog") == area, state.get("dialog")
-    print(f"Checking {area} at {state['bounds']}", flush=True)
+def check_wizard(page):
+    """A certificate prompt can show real pixels while blocking all setup."""
+    expect(page.locator("#desk-coach")).to_contain_text("setup wizard", timeout=30000)
+    expect(page.locator('[data-action="guide-key"]')).to_have_count(0)
+    page.wait_for_selector('#desk-surface[data-focus="wizard"]')
+    state = page.request.get(urljoin(page.url, "/api/studio/plugins")).json()
+    assert state.get("dialog") == "wizard", state.get("dialog")
+    print(f"Checking setup wizard at {state['bounds']}", flush=True)
     page.wait_for_function("""([x,y,w,h]) => {
         const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
         const view = document.querySelector('#desktop-view').getBoundingClientRect()
@@ -68,6 +71,7 @@ def blocked_websocket(browser, password):
     expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
     expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
     expect_pixels(page)
+    check_wizard(page)
     assert page.request.get(url + "/api/updates").json()["studio_state"] == "busy"
     with page.expect_response("**/api/studio/relay/close") as closed:
         page.click("[data-action=leave-studio]")
@@ -116,6 +120,7 @@ def standalone(browser):
         expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
         expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
         expect_pixels(page)
+        check_wizard(page)
         assert page.request.get(url + "/api/updates").json()["studio_state"] == "busy"
         page.click("[data-action=leave-studio]")
         page.wait_for_selector("#systems")
@@ -183,53 +188,18 @@ with sync_playwright() as pw:
     page.set_viewport_size({"width": 844, "height": 390})
     page.click("[data-action=zoom]")
     page.click("[data-action=guide-end]")
-    # A clean container can show an Orca message before the wizard. Test the
-    # actual foreground window and dismiss the message only in this fixture.
+    # A fresh profile starts behind the real Orca setup wizard. Verify both
+    # views on noVNC without selecting a region or approving any plug-in.
     page.set_viewport_size({"width": 390, "height": 844})
     page.click("[data-action=studio]")
     page.click("[data-action=bambu-account]")
-    page.wait_for_selector('#desk-surface:is([data-focus="prompt"],[data-focus="wizard"])')
-    if page.locator('#desk-surface[data-focus="prompt"]').count():
-        check_frame(page, "prompt")
-        # Temporary CI probe for the reproducible, pre-setup error on the
-        # throwaway GitHub runner. No desktop or account data is mounted.
-        if (os.getenv("GITHUB_ACTIONS") == "true" and
-            os.getenv("GITHUB_REPOSITORY") == "Addison16/ForgeSlicer" and
-            os.getenv("GITHUB_REF") in ("refs/heads/fix/bambu-mobile-controls", "refs/pull/9/merge")):
-            import base64
-            import shutil
-            state = page.request.get("http://127.0.0.1:8486/api/studio/plugins").json()
-            assert state.get("bounds") == [274, 350, 813, 194] and state["dialog"] == "prompt"
-            if not shutil.which("tesseract"):
-                subprocess.run(["sudo","apt-get","update","-qq"],check=True)
-                subprocess.run(["sudo","apt-get","install","-y","--no-install-recommends",
-                                "tesseract-ocr","tesseract-ocr-eng"],check=True)
-            crop = page.evaluate("""([x,y,w,h]) => {
-                const frame = document.querySelector('#desktop-view canvas')
-                const region = document.createElement('canvas')
-                region.width = w * 2
-                region.height = h * 2
-                region.getContext('2d').drawImage(frame,x,y,w,h,0,0,w*2,h*2)
-                return region.toDataURL().split(',')[1]
-            }""",state["bounds"])
-            for mode in ("6","11"):
-                result = subprocess.run(["tesseract", "stdin", "stdout", "--psm",mode],
-                                        input=base64.b64decode(crop),capture_output=True)
-                print("Blank test container message:",repr(result.stdout[:950]),flush=True)
-        page.tap('[data-action=bambu-step][data-v=corner]')
-        page.wait_for_selector('#desk-surface[data-focus="corner"]')
-        page.tap('[data-action=bambu-step][data-v=prompt]')
-        check_frame(page, "prompt")
-        page.tap('[data-action=desk-key][data-v="65307"]')
-    expect(page.locator("#desk-coach")).to_contain_text("setup wizard", timeout=30000)
-    expect(page.locator('[data-action="guide-key"]')).to_have_count(0)
-    check_frame(page, "wizard")
+    check_wizard(page)
     page.tap('[data-action=bambu-step][data-v=next]')
     page.wait_for_function("""() =>
         document.querySelector('#desktop-view canvas').getBoundingClientRect().width > innerWidth*2
     """)
     page.tap('[data-action=bambu-step][data-v=setup]')
-    check_frame(page, "wizard")
+    check_wizard(page)
     page.click("[data-action=guide-end]")
     expect(page.locator("#desk-status")).to_have_text("Orca desktop")
     page.click("[data-action=exchange]")

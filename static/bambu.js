@@ -56,7 +56,7 @@ export function bambuAccount(ui, focus) {
       }
     } else if (page === 'prompt') {
       text = status.dialog === 'download' ? 'Review the Bambu network plug-in download in Orca. Follow any restart instructions there.' :
-        'Read Orca’s message. Use Esc or × to dismiss it. If the cloud agent is unavailable, check the network plug-in in Preferences → Online.'
+        'Read Orca’s message before choosing an option. If the cloud agent is unavailable, check the network plug-in in Preferences → Online.'
       controls = button('prompt', 'Center message') + zoom('corner', 'Zoom to ×')
     } else if (page === 'login') {
       text = 'Check for Bambu Lab before typing. If you see Orca Cloud, close × and use the lower Bambu Cloud row. Tap a field, then type below.'
