@@ -940,6 +940,117 @@ class Mobile(unittest.TestCase):
         self.assertEqual(p.locator("#desk-coach").inner_text(), "")
         self.assertFalse(self.errors)
 
+    def test_plugin_bambu_off_center_windows(self):
+        p = self.p
+        info = {"available": True, "dialog": "wizard", "bounds": [0, 0, 822, 660]}
+        self.mock_studio(info)
+        self.act("settings")
+        self.act("bambu-account")
+
+        def framed(area, x, y, w, h):
+            p.wait_for_selector(f'#desk-surface[data-focus="{area}"]')
+            p.wait_for_function("""([x, y, w, h]) => {
+                const box = document.querySelector('#desk-surface').getBoundingClientRect()
+                const view = document.querySelector('#desktop-view').getBoundingClientRect()
+                return box.left + box.width * x / 1360 >= view.left - 1 &&
+                    box.top + box.height * y / 864 >= view.top - 1 &&
+                    box.left + box.width * (x+w) / 1360 <= view.right + 1 &&
+                    box.top + box.height * (y+h) / 864 <= view.bottom + 1
+            }""", arg=[x, y, w, h])
+
+        framed("wizard", *info["bounds"])
+        self.assertFalse(p.locator('[data-action="guide-key"]').count())
+        self.act("bambu-step", "next")
+        framed("next", 703, 612, 102, 33)
+        del info["dialog"]
+        # Openbox can put the whole window outside the previous top-left crop.
+        info.update(bounds=[524, 325, 836, 539], bambu_hint="network")
+        framed("account", 524, 325, 220, 270)
+        self.assertIn("network plug-in", p.locator("#desk-coach").inner_text())
+        info.update(dialog="preferences", bounds=[620, 216, 644, 648])
+        framed("preferences", *info["bounds"])
+        self.act("bambu-step", "online")
+        framed("online", 902, 250, 60, 260)
+        self.act("bambu-step", "plugin")
+        framed("plugin", 925, 764, 25, 25)
+        info.update(dialog="prompt", bounds=[749, 535, 385, 133])
+        framed("prompt", *info["bounds"])
+        info.update(dialog="login", bounds=[696, 0, 658, 864])
+        framed("login", *info["bounds"])
+        self.act("bambu-step", "fields")
+        framed("fields", 870, 280, 300, 300)
+        self.assertEqual(p.evaluate("keys"), [])
+        self.assertFalse(self.errors)
+
+    def test_plugin_bambu_tap_pan_and_pinch(self):
+        p = self.p
+        self.mock_studio({"available": True, "network_library": True,
+                          "bambu_hint": "home", "bounds": [524, 325, 836, 539]})
+        self.act("settings")
+        self.act("bambu-account")
+        p.wait_for_selector('#desk-surface[data-focus="account"]')
+        p.evaluate("""() => {
+            const canvas = document.createElement('canvas')
+            canvas.style.cssText = 'width:100%;height:100%'
+            document.querySelector('#desk-surface').append(canvas)
+            window.clicks = []
+            // Simulate the capture installed by noVNC on mousedown.
+            canvas.onmousedown = e => {
+                const box = canvas.getBoundingClientRect()
+                clicks.push([Math.round((e.clientX-box.x)*1360/box.width),
+                             Math.round((e.clientY-box.y)*864/box.height)])
+                document.captureElement = canvas
+                window.addEventListener('mouseup', () => {
+                    document.captureElement = null
+                }, {once: true})
+            }
+            canvas.onmouseup = e => e.stopPropagation()
+        }""")
+        canvas = p.locator("#desk-surface canvas")
+        box = canvas.bounding_box()
+        for x, y in [(610, 488), (710, 521)]:
+            p.touchscreen.tap(box["x"] + x * box["width"]/1360, box["y"] + y * box["height"]/864)
+            self.assertTrue(p.evaluate("document.captureElement === null"))
+        for actual, expected in zip(p.evaluate("clicks"), [[610, 488], [710, 521]], strict=True):
+            for a, b in zip(actual, expected):
+                self.assertAlmostEqual(a, b, delta=1)
+        p.mouse.move(260, 300)
+        p.mouse.down()
+        p.mouse.move(165, 250, steps=4)
+        p.mouse.up()
+        moved = canvas.bounding_box()
+        self.assertAlmostEqual(moved["x"], box["x"] - 95, delta=1)
+        self.assertAlmostEqual(moved["y"], box["y"] - 50, delta=1)
+        # Untrusted pointer IDs cannot request native capture in a simulated pinch.
+        p.evaluate("""() => {
+            const pad = document.querySelector('#desk-pan')
+            pad.setPointerCapture = () => {}
+            function pointer(type, id, x) {
+                pad.dispatchEvent(new PointerEvent('pointer' + type, {
+                    pointerId:id, clientX:x, clientY:280, pointerType:'touch'
+                }))
+            }
+            pointer('down', 1, 100)
+            pointer('down', 2, 200)
+            pointer('move', 2, 250)
+            pointer('up', 2, 250)
+            pointer('up', 1, 100)
+            pointer('down', 3, 150)
+            pointer('cancel', 3, 150)
+            pointer('up', 3, 150)
+        }""")
+        p.wait_for_timeout(1200)  # The next guide poll must preserve the user's view.
+        self.assertAlmostEqual(canvas.bounding_box()["width"], moved["width"] * 1.5, delta=1)
+        self.assertEqual(p.evaluate("clicks.length"), 2)
+        self.act("zoom")
+        self.assertAlmostEqual(canvas.bounding_box()["width"], 390, delta=1)
+        self.act("desk-scale", "in")
+        self.assertAlmostEqual(canvas.bounding_box()["width"], 585, delta=1)
+        self.act("desk-mode")
+        self.assertFalse(p.is_visible("#desk-pan"))
+        self.assertEqual(p.evaluate("keys"), [])
+        self.assertFalse(self.errors)
+
     def test_plugin_bambu_first_setup_and_reconnect(self):
         p = self.p
         info = {"available": True, "plugins": [], "bambu_hint": "stealth"}

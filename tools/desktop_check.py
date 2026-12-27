@@ -4,6 +4,7 @@ import os
 import secrets
 import subprocess
 import time
+from urllib.parse import urljoin
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
@@ -29,6 +30,24 @@ def expect_pixels(page):
     )
 
 
+def check_wizard(page):
+    """A certificate prompt can show real pixels while blocking all setup."""
+    expect(page.locator("#desk-coach")).to_contain_text("setup wizard", timeout=30000)
+    expect(page.locator('[data-action="guide-key"]')).to_have_count(0)
+    page.wait_for_selector('#desk-surface[data-focus="wizard"]')
+    state = page.request.get(urljoin(page.url, "/api/studio/plugins")).json()
+    assert state.get("dialog") == "wizard", state.get("dialog")
+    print(f"Checking setup wizard at {state['bounds']}", flush=True)
+    page.wait_for_function("""([x,y,w,h]) => {
+        const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
+        const view = document.querySelector('#desktop-view').getBoundingClientRect()
+        return box.width > 0 && box.left + box.width*x/1360 >= view.left - 2 &&
+            box.top + box.height*y/864 >= view.top - 2 &&
+            box.left + box.width*(x+w)/1360 <= view.right + 2 &&
+            box.top + box.height*(y+h)/864 <= view.bottom + 2
+    }""", arg=state["bounds"])
+
+
 def blocked_websocket(browser, password):
     """Require real noVNC pixels and Bambu guidance with the upgrade blocked."""
     page = browser.new_page(viewport={"width": 440, "height": 956}, is_mobile=True, has_touch=True)
@@ -52,6 +71,7 @@ def blocked_websocket(browser, password):
     expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
     expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
     expect_pixels(page)
+    check_wizard(page)
     assert page.request.get(url + "/api/updates").json()["studio_state"] == "busy"
     with page.expect_response("**/api/studio/relay/close") as closed:
         page.click("[data-action=leave-studio]")
@@ -100,6 +120,7 @@ def standalone(browser):
         expect(page.locator("#desk-status")).to_have_text("Orca desktop", timeout=20000)
         expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
         expect_pixels(page)
+        check_wizard(page)
         assert page.request.get(url + "/api/updates").json()["studio_state"] == "busy"
         page.click("[data-action=leave-studio]")
         page.wait_for_selector("#systems")
@@ -167,22 +188,18 @@ with sync_playwright() as pw:
     page.set_viewport_size({"width": 844, "height": 390})
     page.click("[data-action=zoom]")
     page.click("[data-action=guide-end]")
-    # Reuse the actual noVNC canvas without sending clicks or credentials to Orca.
+    # A fresh profile starts behind the real Orca setup wizard. Verify both
+    # views on noVNC without selecting a region or approving any plug-in.
     page.set_viewport_size({"width": 390, "height": 844})
     page.click("[data-action=studio]")
     page.click("[data-action=bambu-account]")
-    expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
-    if page.locator('[data-action=bambu-step][data-v=home]').count():
-        page.click('[data-action=bambu-step][data-v=home]')
-    page.wait_for_function("""() => {
-        const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
-        return box.width > innerWidth * 2 && Math.abs(box.left) < 2
-    }""")
-    page.click('[data-action=bambu-step][data-v=login]')
-    page.wait_for_function("""() => {
-        const box = document.querySelector('#desktop-view canvas').getBoundingClientRect()
-        return box.left < 0 && Math.abs(box.left + box.width/2 - innerWidth/2) < 2
-    }""")
+    check_wizard(page)
+    page.tap('[data-action=bambu-step][data-v=next]')
+    page.wait_for_function("""() =>
+        document.querySelector('#desktop-view canvas').getBoundingClientRect().width > innerWidth*2
+    """)
+    page.tap('[data-action=bambu-step][data-v=setup]')
+    check_wizard(page)
     page.click("[data-action=guide-end]")
     expect(page.locator("#desk-status")).to_have_text("Orca desktop")
     page.click("[data-action=exchange]")

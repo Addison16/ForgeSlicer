@@ -43,6 +43,13 @@ wm=$!
 # Isolated mode keeps /exchange and user-installed Python packages off sys.path.
 python -I /srv/forgeslice/app/desktop_plugins.py &
 inventory=$!
+# Orca's AppImage otherwise asks for confirmation when it discovers Ubuntu's
+# CA bundle. Cancelling that modal exits Orca before setup can start.
+export SSL_CERT_FILE="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
+test -r "$SSL_CERT_FILE" && test -s "$SSL_CERT_FILE" || {
+  echo "Orca cannot read its configured CA certificate bundle." >&2
+  exit 1
+}
 /opt/orca/AppRun &
 app=$!
 for count in {1..120}; do

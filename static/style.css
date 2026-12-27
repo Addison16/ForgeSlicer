@@ -2015,27 +2015,32 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 .studio-bar {display:flex;align-items:center;padding:5px;gap:5px;font-size:14px;font-weight:700}
 .studio-bar button {flex:none;padding:0 9px;min-height:44px;min-width:44px}
 .studio-bar input {height:44px;min-width:0;flex:1;padding:8px}
-#desktop-view {overflow:hidden;overflow:clip;min-width:0;touch-action:none;container-type:size}
-#desk-surface {width:100%;height:100%}
-/* Scale the live 1360 × 864 desktop, preserving noVNC's pointer mapping.
-   Home uses a 220 px left rail. The Login dialog is centered and up to 650 px wide. */
-#desk-surface[data-focus="account"] {
-  width: max(100%, min(1360px, 400%, 330cqh));
-  height: auto;
-  aspect-ratio: 1360 / 864;
-}
-#desk-surface:is([data-focus="login"],[data-focus="preferences"]) {
-  position: relative;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 200%;
-}
-#desk-surface[data-focus="preferences"] {width:160%}
+#desktop-view {position:relative;overflow:hidden;overflow:clip;min-width:0;touch-action:none;user-select:none;background:#15171a}
+#desk-surface {position:absolute;inset:0 auto auto 0;width:100%;height:100%}
 #desktop-view canvas {max-width:none}
+#desk-pan {position:absolute;inset:0;cursor:grab;touch-action:none;-webkit-touch-callout:none}
+#desk-pan:active {cursor:grabbing}
+.studio-bar [data-action="desk-mode"][aria-pressed="true"] {background:#ff854521;border-color:#ff85455c;color:var(--orange)}
+.studio-bar [data-action="zoom"] {min-width:57px}
+.studio-bar:has(#desk-status) .icon {padding:0}
+.studio-screen:not(:has(#desk-pan)) :is([data-action="desk-mode"],[data-action="desk-scale"],[data-action="zoom"]) {display:none}
+@media (max-width:480px) {
+  .studio-screen:has(#desk-pan) #desk-status {position:absolute;clip-path:inset(50%);width:1px;height:1px}
+  .studio-bar:has(#desk-status) {justify-content:space-between;gap:2px}
+  .studio-bar:has(#desk-status) .compact {padding-inline:5px}
+}
+@media (max-width:350px) {
+  .studio-bar:has(#desk-status) {padding-inline:2px;gap:1px}
+  .studio-bar:has(#desk-status) .compact {padding-inline:1px;min-width:44px;font-size:12px}
+}
 .bambu-controls {display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .bambu-controls .compact {flex:1 0 auto;padding:4px 8px;min-height:44px;font-size:13px}
-.bambu-controls button:last-child {background:var(--orange);color:var(--bg)}
-#desk-coach:has(.bambu-controls) .coach-controls button {min-width:40px;min-height:38px;height:38px}
+@media (max-width:370px) {
+  .bambu-controls .compact {font-size:12px;padding-inline:5px}
+}
+.bambu-controls button.primary {background:var(--orange);color:var(--bg)}
+#desk-coach:has(.bambu-controls) .coach-controls button {min-width:44px;min-height:44px}
+.desk-hint {margin-top:5px;font-size:12px;color:var(--sub)}
 .studio-bar #desk-type {font-size:16px}
 .studio-screen.typing #desk-coach {display:none}
 @media (max-width:360px) {

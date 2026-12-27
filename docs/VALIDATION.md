@@ -1,4 +1,10 @@
-# ForgeSlice 0.6.10 verification
+# ForgeSlice 0.6.12 verification
+
+- Fresh Compose and standalone containers must reach the real Orca setup wizard without a certificate prompt. The phone check verifies that the wizard fits the viewport, magnifies the area around Next and returns to the wizard. No installation choices or account credentials are submitted.
+- Phone tests cover a main window in the lower-right corner, off-center Preferences, a plug-in message, Login, missing position data, repeated taps, pan, pinch, cancellation, orientation changes and the phone keyboard. API tests check that window titles and IDs stay private and invalid bounds are discarded.
+- To verify an account, use **Settings → Printers → Bambu Lab account** on a private connection. Check that the Bambu row is visible on Home, sign in using that row and confirm the expected device in Orca. The automated checks do not authenticate with Bambu Lab.
+
+## ForgeSlice 0.6.10 verification
 
 - The Docker check blocks the desktop WebSocket in a phone-sized WebKit browser and requires the Bambu guide, a live Orca canvas with multiple colors, and release of the single controller on exit. Chromium checks the normal WebSocket path on Compose and standalone installations.
 - API tests cover session ownership, origin checks, a private HTTPS proxy, overlapping controllers, update locks, invalid and expired connections, input size, binary output and cleanup. These tests use disposable accounts and never enter Bambu credentials.

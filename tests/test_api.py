@@ -637,6 +637,8 @@ class Api(unittest.TestCase):
                     self.assertNotIn(value, snapshot.read_text())
         file.write_text('{"app": {}, "firstguide": {"finish": false}}')
         self.assertEqual(desk.collect(self.data)["bambu_hint"], "wizard")
+        file.write_text('{"app": {}, "firstguide": {"finish": true}}')
+        self.assertEqual(desk.collect(self.data)["bambu_hint"], "cloud")
         file.rename(config / "private")
         file.symlink_to(config / "private")
         self.assertIsNone(desk.collect(self.data)["bambu_hint"])
@@ -650,14 +652,36 @@ class Api(unittest.TestCase):
         self.assertIsNone(desk.collect(self.data)["bambu_hint"])
         snapshot.write_text('{"plugins":[],"dialog":"private-title","bambu_hint":["secret"]}')
         self.assertEqual(desk.inventory(self.data), {"available": True, "plugins": [], "network_library": False})
+
+    def test_bambu_active_window_bounds_and_privacy(self):
+        from app import desktop_plugins as desk
+
+        snapshot = self.data / desk.SNAPSHOT
         with patch.object(desk.subprocess, "run") as run:
             run.return_value.returncode = 0
-            run.return_value.stdout = b"Login\n"
-            self.assertEqual(desk._dialog(), "login")
-            run.return_value.stdout = b"Private window"
-            self.assertIsNone(desk._dialog())
+            geometry = b"\nWINDOW=4194596\nX=524\nY=325\nWIDTH=836\nHEIGHT=539\nSCREEN=0\n"
+            for title, dialog in (
+                (b"Private project - OrcaSlicer", None), (b"Login", "login"),
+                (b"Setup Wizard", "wizard"), (b"Preferences", "preferences"),
+                (b"OrcaSlicer", "prompt"), (b"Downloading Bambu Network Plug-in", "download"),
+            ):
+                with self.subTest(title=title):
+                    run.return_value.stdout = title + geometry
+                    desk.publish(self.data, self.data, *desk._active_window())
+                    info = desk.inventory(self.data)
+                    self.assertEqual(info.get("dialog"), dialog)
+                    self.assertEqual(info["bounds"], [520, 273, 840, 591] if dialog else [524, 325, 836, 539])
+                    self.assertNotIn(title.decode(), snapshot.read_text())
+                    self.assertNotIn("4194596", snapshot.read_text())
+            for title in (b"Private window", b"Private\nLogin", b"Login\nX=1"):
+                run.return_value.stdout = title + geometry
+                self.assertEqual(desk._active_window(), (None, None))
             run.side_effect = OSError
-            self.assertIsNone(desk._dialog())
+            self.assertEqual(desk._active_window(), (None, None))
+        for bad in ([0, 0, 2000, 400], [0, -5, 50, 20], [5, 5, 0, 1], [True, 1, 2, 3],
+                    ["secret", 0, 1, 2], [1, 2, 3], {"private": True}):
+            snapshot.write_text(json.dumps({"plugins": [], "bounds": bad}))
+            self.assertNotIn("bounds", desk.inventory(self.data))
 
     def test_plugin_desktop_inventory(self):
         from app import desktop_plugins as desk
