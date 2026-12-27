@@ -47,14 +47,15 @@ export function desktopView(view) {
     if (manual && Number.isFinite(x)) place(scale, x, y)
     else frame()
   }
-  const observer = new ResizeObserver(resize)
+  const observer = new ResizeObserver(() => {
+    // A queued notification after focus must not cancel the first tap.
+    if (width !== view.clientWidth || height !== view.clientHeight) resize()
+  })
   observer.observe(view)
   resize()
   inputMode(true)
 
   function focus(area = '', bounds) {
-    cancel()
-    surface.dataset.focus = area
     manual = false
     inputMode(!area)
     target = bounds
@@ -76,7 +77,10 @@ export function desktopView(view) {
       if (area === 'corner') target = [x + w - 130, y, 140, 100]
     } else if (!bounds && area === 'login') target = [350, 0, 660, H]
     else if (!bounds && area === 'preferences') target = [250, 70, 860, 724]
-    frame()
+    // The guide just changed the available space. Measure it now so the
+    // target stays under the user's finger through the first paint.
+    resize()
+    surface.dataset.focus = area
   }
   function adjust(factor) {
     cancel()
