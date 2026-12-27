@@ -191,6 +191,31 @@ with sync_playwright() as pw:
     page.wait_for_selector('#desk-surface:is([data-focus="prompt"],[data-focus="wizard"])')
     if page.locator('#desk-surface[data-focus="prompt"]').count():
         check_frame(page, "prompt")
+        # Temporary CI probe for the reproducible, pre-setup error on the
+        # throwaway GitHub runner. No desktop or account data is mounted.
+        if (os.getenv("GITHUB_ACTIONS") == "true" and
+            os.getenv("GITHUB_REPOSITORY") == "Addison16/ForgeSlicer" and
+            os.getenv("GITHUB_REF") in ("refs/heads/fix/bambu-mobile-controls", "refs/pull/9/merge")):
+            import base64
+            import shutil
+            state = page.request.get("http://127.0.0.1:8486/api/studio/plugins").json()
+            assert state.get("bounds") == [274, 350, 813, 194] and state["dialog"] == "prompt"
+            if not shutil.which("tesseract"):
+                subprocess.run(["sudo","apt-get","update","-qq"],check=True)
+                subprocess.run(["sudo","apt-get","install","-y","--no-install-recommends",
+                                "tesseract-ocr","tesseract-ocr-eng"],check=True)
+            crop = page.evaluate("""([x,y,w,h]) => {
+                const frame = document.querySelector('#desktop-view canvas')
+                const region = document.createElement('canvas')
+                region.width = w * 2
+                region.height = h * 2
+                region.getContext('2d').drawImage(frame,x,y,w,h,0,0,w*2,h*2)
+                return region.toDataURL().split(',')[1]
+            }""",state["bounds"])
+            for mode in ("6","11"):
+                result = subprocess.run(["tesseract", "stdin", "stdout", "--psm",mode],
+                                        input=base64.b64decode(crop),capture_output=True)
+                print("Blank test container message:",repr(result.stdout[:950]),flush=True)
         page.tap('[data-action=bambu-step][data-v=corner]')
         page.wait_for_selector('#desk-surface[data-focus="corner"]')
         page.tap('[data-action=bambu-step][data-v=prompt]')
