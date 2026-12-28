@@ -1181,6 +1181,8 @@ dd {
   padding-inline: 9px;
 }
 #slice-dialog {
+  /* Keep the controls in the viewport from the first frame, even during rotation. */
+  animation: none;
   width: 100%;
   max-width: none;
   height: 100dvh;
