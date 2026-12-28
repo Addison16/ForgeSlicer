@@ -558,7 +558,7 @@ def available() -> bool:
     return binary().is_file() and os.access(binary(), os.X_OK)
 
 
-def _run(directory: Path, args: list[str], progress: Callable[[int], None]):
+def _run(directory: Path, args: list[str], progress: Callable[[int], None]) -> tuple[int, list[str]]:
     # Use a local pipe even if Unraid appdata uses a filesystem without FIFOs.
     with tempfile.TemporaryDirectory(prefix="forge-progress-") as tmp:
         return _run_with_pipe(directory, args, progress, Path(tmp) / "status")
@@ -589,19 +589,33 @@ def _run_with_pipe(directory, args, progress, fifo):
             last = start
             pending = b""
             percent = 5
+            warnings = []
             try:
-                while child.poll() is None:
+                while True:
+                    # Drain the final events even if Orca exited between polls.
+                    done = child.poll() is not None
+                    chunk = stream.read(65536)
+                    if done and not chunk:
+                        break
                     now = time.monotonic()
                     if now - start > 640:
                         raise ValueError("Slicing timed out. Simplify the mesh or reduce copies.")
-                    pending += stream.read(65536) or b""
+                    pending += chunk or b""
                     lines = pending.split(b"\n")
                     pending = lines.pop()
                     previous = percent
                     for line in lines:
-                        with contextlib.suppress(ValueError, KeyError, TypeError):
-                            pct = int(json.loads(line)["total_percent"])
+                        with contextlib.suppress(ValueError, KeyError, TypeError, OverflowError):
+                            event = json.loads(line)
+                            if not isinstance(event, dict):
+                                continue
+                            warning = event.get("warning")
+                            if isinstance(warning, str) and warning.strip():
+                                warnings.append(warning)
+                            pct = int(event["total_percent"])
                             percent = max(percent, min(95, pct))
+                    if done:
+                        continue
                     if percent > previous or now - last > 1:
                         progress(percent)
                         last = now
@@ -610,7 +624,7 @@ def _run_with_pipe(directory, args, progress, fifo):
                 if child.poll() is None:
                     with contextlib.suppress(ProcessLookupError):
                         child.kill()
-            return child.returncode
+            return child.returncode, warnings
 
 
 def _verify_gcode(path: Path, copies: int, layers: int, hotend: str, bed: str, custom=None):
@@ -690,7 +704,7 @@ def export_project(model, output, machine, options, profile_dir, progress, custo
         work = Path(tmp).resolve()
         args = _prepare_plate(work, model, opt, settings)
         progress(10)
-        code = _run(work, [*args, "--export-3mf", "project.3mf"], progress)
+        code, _ = _run(work, [*args, "--export-3mf", "project.3mf"], progress)
         project = work / "project.3mf"
         if code or not project.is_file():
             raise ValueError("Orca could not export the project. Check your model and placement.")
@@ -770,6 +784,50 @@ def project_controls(path):
         return {}
 
 
+def _warning_text(item):
+    # Orca 2.5.4 writes {class, plate_id, text}. The class alone is not a diagnosis.
+    if not isinstance(item, dict):
+        return item
+    for key in ("text", "message", "warning_message"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    kind = item.get("class")
+    if kind == "config_value_substituted":
+        if {"key", "old_value", "new_value"} <= item.keys():
+            return (
+                f"OrcaSlicer changed {item['key']} from “{item['old_value']}” to “{item['new_value']}”."
+            )
+        return "OrcaSlicer replaced an invalid setting without reporting the values."
+    if isinstance(kind, str) and kind != "slicing_warning_non_critical":
+        return kind.replace("_", " ")
+    return kind
+
+
+def _slice_warnings(result: dict, work: Path, reported: list[str]) -> list[str]:
+    """Keep each message once across the result, plate record and progress pipe."""
+    warnings = result.get("warnings") or []
+    if not isinstance(warnings, list):
+        warnings = [warnings]
+    values = [_warning_text(item) for item in warnings]
+    # Older Orca builds may only report the plate's last warning. Validation
+    # warnings can arrive exclusively through the pipe.
+    for plate in result.get("sliced_plates") or []:
+        if isinstance(plate, dict):
+            values.append(plate.get("warning_message"))
+    values.extend(reported)
+    messages = dict.fromkeys(
+        value.replace(str(work), "[job]").strip()
+        for value in values
+        if isinstance(value, str) and value.strip()
+    )
+    if "slicing_warning_non_critical" in messages:
+        del messages["slicing_warning_non_critical"]
+        if not messages:
+            return ["OrcaSlicer reported a slice warning without details."]
+    return list(messages)
+
+
 def slice_model(
     model: Path,
     output: Path,
@@ -791,9 +849,10 @@ def slice_model(
         args = _prepare_plate(work, model, opt, settings)
         args.extend(["--export-statistics", "--slice", "1"])
         progress(5)
-        code = _run(work, args, progress)
+        code, reported = _run(work, args, progress)
         result_file = work / "result.json"
         result = json.loads(result_file.read_text()) if result_file.is_file() else {}
+        warnings = _slice_warnings(result, work, reported)
         path = work / "plate_1.gcode"
         stats = work / "plate_1.statistics.json"
         if code or result.get("return_code") != 0 or not path.is_file() or not stats.is_file():
@@ -802,7 +861,8 @@ def slice_model(
                 message = "Toolpaths overlap. Try fewer copies, a smaller brim or different supports."
             if not message or message == "Success.":
                 message = f"No complete plate produced (exit {code}). Check model size and settings."
-            raise ValueError("OrcaSlicer could not slice this plate. " + message)
+            details = "\n".join([message, *(w for w in warnings if w not in message)])
+            raise ValueError("OrcaSlicer could not slice this plate. " + details)
         summary = json.loads(stats.read_text())["summary"]
         layers = int(summary["layer_count"])
         if layers < 1 or summary["volume"] <= 0:
@@ -817,12 +877,6 @@ def slice_model(
             fil[plate + "_temp_initial_layer"][0],
             custom,
         )
-        warnings = [
-            str(item.get("message") or item.get("class") or item)
-            if isinstance(item, dict)
-            else str(item)
-            for item in result.get("warnings", [])
-        ]
         if opt["infill"] == 100 and opt["pattern"] != "rectilinear":
             warnings.append("Solid infill uses a rectilinear pattern.")
         progress(98)

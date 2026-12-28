@@ -1,4 +1,10 @@
-# ForgeSlice 0.6.12 verification
+# ForgeSlice 0.6.13 verification
+
+- Slice the overhang fixture with supports disabled. Check that the cantilever message and support advice survive a reload. Re-slice with supports enabled and check that the old warning clears. Verify multiple warnings, older category-only jobs, safe display of special characters and both transfer confirmations.
+- Compare the 3D preview with individual layers from the same G-code. Test the sampling limits, first and last layers, project isolation and unchanged download bytes. Check orbit, pinch, layer clipping, underside and reset with WebGL and the Canvas fallback.
+- In phone-sized Chromium and WebKit, expand a finished slice. Check the preview and controls in portrait and landscape, then switch modes, close the preview and check the viewing angle and layer. Simulate a missing overview and verify that single layers still load.
+
+## ForgeSlice 0.6.12 verification
 
 - Fresh Compose and standalone containers must reach the real Orca setup wizard without a certificate prompt. The phone check verifies that the wizard fits the viewport, magnifies the area around Next and returns to the wizard. No installation choices or account credentials are submitted.
 - Phone tests cover a main window in the lower-right corner, off-center Preferences, a plug-in message, Login, missing position data, repeated taps, pan, pinch, cancellation, orientation changes and the phone keyboard. API tests check that window titles and IDs stay private and invalid bounds are discarded.

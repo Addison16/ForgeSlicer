@@ -151,6 +151,51 @@ class ViewerTest(unittest.TestCase):
                 p.evaluate("v.view('top')")
                 self.assertEqual(top, self.capture())
 
+    def test_sliced_plate_orbit_pinch_and_layer_cutaway(self):
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                p = self.open(fallback=fallback)
+                p.evaluate("""window.v=viewer.mountLayer(document.querySelector('#box'),{
+                  layers:2, index:1, lineWidth:1,
+                  stack:new Float32Array([2,0,1,1,2,2, 20,20,36,20,0,1, 20,36,36,36,1,2]).buffer
+                })""")
+                iso = self.capture()
+                p.mouse.move(160, 100)
+                p.mouse.down()
+                p.mouse.move(90, 165, steps=3)
+                p.mouse.up()
+                rotated = self.capture()
+                self.assertNotEqual(iso, rotated)
+                cdp = p.context.new_cdp_session(p)
+                for kind, xs in (
+                    ("touchStart", [120, 190]),
+                    ("touchMove", [105, 245]),
+                    ("touchEnd", []),
+                ):
+                    points = [{"id": i, "x": x, "y": 125} for i, x in enumerate(xs, 1)]
+                    cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
+                self.assertNotEqual(rotated, self.capture())
+                p.evaluate("v.reset()")
+                self.assertEqual(iso, self.capture())
+                p.evaluate("v.view('top')")
+
+                def visible_paths():
+                    with Image.open(io.BytesIO(self.capture())) as im:
+                        return [
+                            im.getpixel((im.width // 2, int(im.height * y)))[0] > 130
+                            for y in (0.115, 0.885)
+                        ]
+
+                self.assertEqual(visible_paths(), [True, True])
+                p.evaluate("v.update({index:0,segments:null})")
+                self.assertEqual(visible_paths(), [False, True])
+                p.evaluate("v.update({index:1,z:2,segments:[[20,36,36,36]],single:true})")
+                self.assertEqual(visible_paths(), [True, False])
+                p.evaluate("v.update({single:false}); v.view('bottom')")
+                self.assertEqual(visible_paths(), [True, True])
+                p.evaluate("v.dispose()")
+                self.assertEqual(p.locator("canvas").count(), 0)
+
     def test_layer_bottom_flips_y_and_survives_layer_changes(self):
         p = self.open()
         p.evaluate("""window.v=viewer.mountLayer(document.querySelector('#box'),{

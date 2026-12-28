@@ -3,6 +3,7 @@
 import io
 import json
 import struct
+import sys
 import unittest
 import zipfile
 from pathlib import Path
@@ -40,6 +41,73 @@ class Workdir(unittest.TestCase):
 
 
 class Validation(Workdir):
+    def test_slice_warning_details(self):
+        text = "It seems object model.stl has floating regions.\nPlease enable support generation."
+
+        result = {
+            "warnings": [
+                {"class": "slicing_warning_non_critical", "plate_id": 1, "text": text},
+                {
+                    "class": "config_value_substituted",
+                    "key": "speed",
+                    "old_value": "x",
+                    "new_value": "0",
+                },
+                {"message": "Check the brim."},
+                "Check the brim.",
+            ],
+            "sliced_plates": [{"id": 1, "warning_message": text}],
+        }
+        reported = [text, f"Check {self.root}/model.stl"]
+        self.assertEqual(
+            orca._slice_warnings(result, self.root, reported),
+            [
+                text,
+                "OrcaSlicer changed speed from “x” to “0”.",
+                "Check the brim.",
+                "Check [job]/model.stl",
+            ],
+        )
+
+    def test_plate_warning_fallback_and_failure(self):
+        self.assertEqual(
+            orca._slice_warnings({"sliced_plates": [{"warning_message": ""}]}, self.root, []), []
+        )
+        self.assertEqual(
+            orca._slice_warnings(
+                {"warnings": [{"class": "slicing_warning_non_critical"}]}, self.root, []
+            ),
+            ["OrcaSlicer reported a slice warning without details."],
+        )
+        result = {
+            "return_code": 1,
+            "error_string": "Slicing failed.",
+            "warnings": [{"class": "slicing_warning_non_critical"}],
+            "sliced_plates": [{"warning_message": "Empty layers at Z 4.2 mm."}],
+        }
+        self.assertEqual(orca._slice_warnings(result, self.root, []), ["Empty layers at Z 4.2 mm."])
+
+        def failed(work, args, progress):
+            (work / "result.json").write_text(json.dumps(result))
+            return 1, []
+
+        with patch.object(orca, "available", return_value=True), patch.object(orca, "_run", failed):
+            with self.assertRaisesRegex(ValueError, "Slicing failed.\nEmpty layers at Z 4.2 mm."):
+                self.render()
+        self.assertFalse(self.output.exists())
+
+    def test_pipe_only_warnings_survive_exit(self):
+        writer = """
+import json, sys
+with open(sys.argv[sys.argv.index('--pipe') + 1], 'w') as stream:
+    print(json.dumps(dict(total_percent=40, message='Generating walls')), file=stream)
+    print(json.dumps(dict(warning='Check the first layer.')), file=stream)
+"""
+        with patch.object(orca, "binary", return_value=Path(sys.executable)):
+            code, messages = orca._run(self.root, ["-c", writer], self.progress.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(messages, ["Check the first layer."])
+
     def test_simpleaf_code_contract(self):
         base = print_code.DEFAULT
         self.assertIsNone(print_code.normalize(**base))
@@ -299,7 +367,9 @@ class RealOrca(Workdir):
             ),
         ):
             with self.subTest(printer=printer):
-                self.render(printer, **options)
+                stats = self.render(printer, **options)
+                if options.get("infill") == 100:
+                    self.assertIn("Solid infill uses a rectilinear pattern.", stats["warnings"])
                 code = self.output.read_text()
                 self.assertEqual(code.count("\nEXCLUDE_OBJECT_DEFINE "), options.get("copies", 1))
                 self.assertIn("; printable_height = 250", code)

@@ -1161,6 +1161,8 @@ dd {
   overflow-wrap: anywhere;
 }
 #slider {
+  flex: 1;
+  min-width: 0;
   padding: 0;
   margin: 0;
   background: transparent;
@@ -1169,6 +1171,54 @@ dd {
 }
 .scrub {
   margin: -8px 0 18px;
+  gap: 6px;
+}
+.slice-tools {
+  margin-bottom: 10px;
+}
+.slice-tools button {
+  gap: 6px;
+  padding-inline: 9px;
+}
+#slice-dialog {
+  /* Keep the controls in the viewport from the first frame, even during rotation. */
+  animation: none;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+    max(8px, var(--safe)) max(10px, env(safe-area-inset-left));
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+}
+#slice-dialog .stage {
+  display: grid;
+  position: static;
+  height: 100%;
+  grid-template-rows: auto minmax(100px, 1fr) auto auto auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+#slice-dialog .viewport {
+  height: 100%;
+}
+#slice-dialog .stage > :is(.row, .below, .tools) {
+  width: min(100%, 680px);
+  margin: 0 auto;
+}
+@media (min-width: 640px) and (max-height: 540px) {
+  #slice-dialog .stage {
+    grid-template-columns: minmax(0, 1fr) 290px;
+    grid-template-rows: repeat(4, auto);
+    column-gap: 12px;
+    align-items: center;
+  }
+  #slice-dialog .viewport {
+    grid-column: 1;
+    grid-row: 1 / -1;
+  }
 }
 .pill {
   display: inline-flex;
@@ -1333,6 +1383,19 @@ progress::-moz-progress-bar {
 .warn {
   background: #ff8d3513;
   color: #ffbe98;
+}
+.job-warnings,
+.job .job-warnings .ic {
+  color: #ffbe98;
+}
+.slice-warning,
+.job-error {
+  white-space: pre-line;
+}
+.slice-warning + .slice-warning {
+  border-top: 1px solid #ffbe9833;
+  margin-top: 8px;
+  padding-top: 8px;
 }
 .divided {
   padding: 13px 0;

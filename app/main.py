@@ -1099,6 +1099,14 @@ def layer(key: str, n: int):
     return mesh.read_layer(JOBS / key / "print.gcode", JOBS / key / "index", n)
 
 
+@app.get("/api/jobs/{key}/toolpaths")
+async def toolpaths(key: str):
+    async with model_slots:
+        ready_job(key)
+        body = await asyncio.to_thread(mesh.read_stack, JOBS / key / "print.gcode", JOBS / key / "index")
+        return Response(body, media_type="application/octet-stream")
+
+
 @app.get("/api/jobs/{key}/download")
 def gcode(key: str):
     ready_job(key)
