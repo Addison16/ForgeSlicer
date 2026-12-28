@@ -96,6 +96,7 @@ class Mobile(unittest.TestCase):
                 (
                     "test_plugin_",
                     "test_jobs_refresh",
+                    "test_jobs_slice_warnings",
                     "test_partial_search",
                     "test_nexprint",
                     "test_featured",
@@ -1391,6 +1392,7 @@ class Mobile(unittest.TestCase):
         p.click("#slice")
         p.wait_for_selector("#slider", timeout=45000)
         self.assertEqual(p.locator("#slider").get_attribute("max"), "100")
+        self.act("layer-edge", "first")
         self.act("step", "1")
         p.get_by_text("Z 0.4 mm", exact=True).wait_for()
         self.act("transfer", "upload")
@@ -1720,6 +1722,101 @@ class Mobile(unittest.TestCase):
             self.assertEqual(main.evaluate("e => e.clientHeight"), height - 127 - 87)
         self.assertFalse(self.errors)
 
+    def test_phone_overhang_warning(self):
+        from tools.samples import shell, write_stl
+
+        # A 50 mm square cap on a 10 mm post leaves a 20 mm cantilever on every side.
+        def ring(r, z):
+            return [(-r, -r, z), (r, -r, z), (r, r, z), (-r, r, z)]
+
+        p = self.p
+        model = Path(self.enterContext(tempfile.TemporaryDirectory())) / "overhang.stl"
+        write_stl(model, shell([ring(5, 0), ring(5, 10), ring(25, 10), ring(25, 13)]))
+        p.set_input_files("#upload", model)
+        p.wait_for_selector("#fitmsg.good")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        warnings = p.locator("#page .slice-warning")
+        self.assertEqual(warnings.count(), 1)
+        message = warnings.inner_text()
+        self.assertIn("cantilever", message)
+        self.assertIn("support", message)
+        self.assertNotIn("slicing_warning_non_critical", message)
+        self.act("layer-edge", "first")
+        p.get_by_text("Z 0.2 mm", exact=True).wait_for()
+        p.reload()
+        self.assertEqual(warnings.inner_text(), message)
+        self.act("reslice")
+        self.act("jump-infill")
+        self.act("support-mode", "on")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        self.assertEqual(warnings.count(), 0)
+        self.assertFalse(self.errors)
+
+    def test_jobs_slice_warnings(self):
+        p = self.p
+        port = local_port()
+        sim = self.start(port, "/server/webcams/list", "tools.simulator", "--port", str(port))
+        self.act("pick-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "Workshop")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector("#camera")
+
+        def job(key, warnings):
+            return dict(
+                id=key,
+                state="ready",
+                title="Bracket",
+                machine="k1max",
+                created=1710000000,
+                history=[],
+                options={},
+                progress=100,
+                metrics=dict(
+                    layers=1, time_seconds=240, grams=3, cost=0.08, filament_mm=900, warnings=warnings
+                ),
+            )
+
+        messages = ["Floating regions on <img src=x>.\nEnable supports.", "Check " + "x" * 100]
+        jobs = [job("new", messages), job("old", ["slicing_warning_non_critical"]), job("clean", [])]
+        p.route("**/api/jobs", lambda r: r.fulfill(json=jobs))
+        p.route("**/api/jobs/*/layer?*", lambda r: r.fulfill(json=dict(z=0.2, segments=[[1, 1, 4, 4]])))
+        p.route("**/api/jobs/*/toolpaths", lambda r: r.fulfill(status=503, json={}))
+        p.set_viewport_size({"width": 320, "height": 700})
+        p.click('nav a[href="#jobs"]')
+        p.wait_for_selector(".job-warnings")
+        labels = p.locator(".job-warnings").all_inner_texts()
+        self.assertEqual([label.strip() for label in labels], ["2 slice warnings", "1 slice warning"])
+        self.act("job", "new")
+        p.wait_for_selector("#slider")
+        p.get_by_role("button", name="Single layer", pressed=True).wait_for()
+        p.get_by_text("Z 0.2 mm", exact=True).wait_for()
+        self.assertEqual(p.locator("#page .slice-warning").all_inner_texts(), messages)
+        self.assertFalse(p.locator(".slice-warning img").count())
+        self.assertLess(
+            p.locator(".slice-warning").first.bounding_box()["y"],
+            p.locator("#layer").bounding_box()["y"],
+        )
+        self.assertTrue(p.locator("#page").evaluate("e => e.scrollWidth <= e.clientWidth"))
+        for action in ("upload", "start"):
+            self.act("transfer", action)
+            p.wait_for_selector("#transfer")
+            self.assertEqual(p.locator("#sheet .slice-warning").all_inner_texts(), messages)
+            self.assertTrue(p.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth"))
+            if action == "start":
+                self.assertTrue(p.locator("#transfer button").is_disabled())
+            self.act("close")
+        self.act("jobs")
+        self.act("job", "old")
+        self.assertIn("Edit & re-slice", p.inner_text("#page .slice-warning"))
+        self.act("jobs")
+        self.act("job", "clean")
+        p.wait_for_selector("#slider")
+        self.assertEqual(p.locator(".slice-warning").count(), 0)
+        self.assertFalse(self.errors)
+
     def test_jobs_refresh(self):
         p = self.p
         p.set_viewport_size({"width": 440, "height": 956})
@@ -1804,6 +1901,38 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector("#jobs")
         self.assertFalse(self.errors)
 
+    def test_expand_sliced_plate(self):
+        p = self.p
+        p.set_input_files("#upload", ROOT / "samples" / "axis.stl")
+        p.wait_for_selector("#fitmsg.good")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        p.get_by_text("Drag to orbit", exact=True).wait_for()
+        p.get_by_text("Z 20 mm", exact=True).wait_for()
+        self.assertEqual(p.locator("#slider").input_value(), "100")
+        p.get_by_role("button", name="Expand slice preview").tap()
+        p.wait_for_selector("#slice-dialog[open] #layer")
+        for width, height in ((320, 660), (667, 375), (1280, 820)):
+            p.set_viewport_size({"width": width, "height": height})
+            box = p.locator("#layer").bounding_box()
+            self.assertGreater(box["height"], height * 0.6)
+            for selector in ("#slider", '[aria-label="Close expanded preview"]', '[aria-label="Last layer"]'):
+                control = p.locator(selector).bounding_box()
+                self.assertLessEqual(control["y"] + control["height"], height)
+                self.assertLessEqual(control["x"] + control["width"], width)
+        p.get_by_role("button", name="Bottom view").tap()
+        self.act("slice-mode", "single")
+        self.act("layer-edge", "first")
+        p.get_by_text("Z 0.2 mm", exact=True).wait_for()
+        self.act("slice-mode", "stack")
+        p.get_by_role("button", name="Close expanded preview").tap()
+        p.wait_for_selector(".studio #layer")
+        self.assertEqual(p.locator("#slider").input_value(), "1")
+        self.assertTrue(p.get_by_role("button", name="Bottom view", pressed=True).is_visible())
+        self.act("layer-edge", "last")
+        p.get_by_text("Z 20 mm", exact=True).wait_for()
+        self.assertFalse(self.errors)
+
     def test_model_preview_and_mobile_actions(self):
         p = self.p
         p.set_viewport_size({"width": 440, "height": 956})
@@ -1827,6 +1956,7 @@ class Mobile(unittest.TestCase):
             if screen == "review":
                 p.click("#slice")
                 p.wait_for_selector("#slider", timeout=45000)
+                self.act("layer-edge", "first")
             draft = p.evaluate("localStorage.getItem('forge.draft')")
             p.get_by_role("button", name="Bottom view").tap()
             p.get_by_role("button", name="Bottom view", pressed=True).wait_for()

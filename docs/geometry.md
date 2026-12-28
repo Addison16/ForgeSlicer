@@ -10,7 +10,14 @@
 
 In **Prepare**, tap **Bottom** below the preview or drag upward to orbit under the part. The build plate and its shadow disappear below bed level. Tap **Top** to look down or **Reset view** to return to the starting angle. These controls leave the print orientation and scale unchanged.
 
-In **Jobs**, open a sliced plate, select **Layer 1** and tap **Bottom** to inspect the paths that touch the bed. The view flips front to back, keeping left and right in place. Moving the slider shows the next selected layer from the same side. **Top** restores the bed grid. Changing the view leaves the G-code unchanged.
+In **Jobs**, open a sliced plate and tap **Bottom** to inspect the underside. The preview starts with all printable layers visible. Use the leftmost arrow to jump to the first layer and the rightmost arrow to restore the last. **Top** restores the bed grid.
+
+## Explore a sliced plate
+
+- Drag with one finger to orbit. Slide two fingers together to pan or pinch to zoom. With a mouse, drag to orbit, Shift-drag to pan and scroll to zoom. **Reset view** brings the print back into frame. **Fit bed** includes the build area.
+- Tap the expand icon beside **Single layer** to fill the screen. Tap **×** or press Escape to return to the job with your viewing angle and layer intact.
+- In **3D print**, the slider hides layers above the selected one. Use **−** and **+** to step through the print. **Single layer** isolates just the selected paths and **3D print** restores the layers below. The camera controls never change the saved G-code.
+- ForgeSlice draws the extrusion moves from the saved job, including supports and additional copies. The path thickness is an approximation based on nozzle size. Large jobs may show **Simplified preview** because the overview samples layers or moves to limit memory and download size. The selected layer loads separately, even if the overview skipped it. If the overview cannot load, **Single layer** remains available.
 
 ## What the importer keeps
 

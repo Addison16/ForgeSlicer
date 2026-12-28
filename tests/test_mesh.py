@@ -4,11 +4,12 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 
-from app.mesh import export_stl, index_gcode, inspect_model, read_layer
+from app.mesh import export_stl, index_gcode, inspect_model, read_layer, read_stack
 
 POINTS = [(0, 0, 0), (1, 0, 0), (0, 2, 0), (0, 0, 3)]
 FACES = [(0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3)]
@@ -246,9 +247,26 @@ G1 X35 E.9
         self.assertEqual(last["segments"], [[30, 20, 30, 27], [30, 27, 31, 27], [32, 27, 30, 27]])
         self.assertFalse(last["simplified"])
         self.assertEqual(read_layer(self.gcode, self.index, 0)["segments"], [[20, 20, 25, 20]])
+        stack = np.frombuffer(read_stack(self.gcode, self.index), dtype="<f4")
+        np.testing.assert_allclose(stack[:6], [2, 0, 0.2, 1, 0.4, 4])
+        np.testing.assert_allclose(stack[6:12], [20, 20, 25, 20, 0, 0.2])
+        np.testing.assert_allclose(stack[12:].reshape(-1, 6), [s + [0.2, 0.4] for s in last["segments"]])
         for invalid in (-1, 2):
             with self.assertRaises(ValueError):
                 read_layer(self.gcode, self.index, invalid)
+
+    def test_stack_sampling_keeps_layer_numbers_and_full_layer_access(self):
+        self.gcode.write_text(
+            "M83\n"
+            + "".join(f";LAYER_CHANGE\nG1 Z{n / 5}\nG1 X{n} E1\nG1 X{n + 10} E1\n" for n in range(1, 6))
+        )
+        self.assertEqual(index_gcode(self.gcode, self.index), 5)
+        with patch("app.mesh._STACK_LAYERS", 2), patch("app.mesh._STACK_SEGMENTS", 3):
+            stack = np.frombuffer(read_stack(self.gcode, self.index), dtype="<f4")
+        np.testing.assert_allclose(stack[:12], [5, 1, 0.2, 1, 0.4, 1, 0.6, 1, 0.8, 2, 1, 3])
+        self.assertEqual(len(stack), 12 + 3 * 6)
+        np.testing.assert_allclose(stack[-2:], [0.8, 1])
+        self.assertEqual(read_layer(self.gcode, self.index, 2)["total"], 2)
 
     def test_clockwise_and_anticlockwise_arcs(self):
         self.gcode.write_text("""M83

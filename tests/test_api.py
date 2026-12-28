@@ -12,6 +12,7 @@ import hmac
 import io
 import json
 import os
+import struct
 import tempfile
 import time
 import unittest
@@ -874,7 +875,7 @@ class Api(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(row["state"], "ready", row)
         base = "/api/jobs/" + row["id"]
-        for route in ("/download", "/layer?n=0"):
+        for route in ("/download", "/layer?n=0", "/toolpaths"):
             self.assertEqual(c.get(base + route).status_code, 400)
         self.assertEqual(
             c.post(
@@ -1730,12 +1731,23 @@ class Api(unittest.TestCase):
         for key in ("time_seconds", "grams", "filament_mm"):
             self.assertGreater(metrics[key], 0)
         endpoint = "/api/jobs/" + job["id"]
+        original = client.get(endpoint + "/download").content
+        preview = client.get(endpoint + "/toolpaths")
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("no-store", preview.headers["cache-control"])
+        self.assertEqual(preview.headers["content-type"], "application/octet-stream")
+        header = struct.unpack_from("<102f", preview.content)
+        self.assertEqual(header[:2], (50, 0))
+        self.assertEqual(len(preview.content), 102 * 4 + header[-1] * 24)
         for n in (0, 24, 49):
             layer = self.ok(client.get(endpoint + f"/layer?n={n}"))
             self.assertAlmostEqual(layer["z"], (n + 1) * 0.2)
             self.assertGreater(len(layer["segments"]), 0)
+            self.assertAlmostEqual(header[2 + n * 2], layer["z"], places=5)
+            self.assertEqual(header[3 + n * 2] - header[1 + n * 2], len(layer["segments"]))
         self.assertEqual(client.get(endpoint + "/layer?n=50").status_code, 400)
         result = client.get(endpoint + "/download").content
+        self.assertEqual(original, result)
         self.assertIn(b"START_PRINT EXTRUDER_TEMP=", result)
         self.assertIn(b"END_PRINT", result)
         self.device.upload.assert_not_awaited()

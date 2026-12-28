@@ -32,6 +32,12 @@ The [geometry importer](geometry.md) supplies a sanitized STL for each selected 
 
 Before publishing a result, ForgeSlice checks that the actual SimpleAF commands, first-layer temperatures, header, layer statistics and number of requested copies agree. Orca sometimes drops an unprintably small final layer after expanding its layer-count variable. In that case the worker updates the display counter to match the final layer statistics before indexing and hashing the file. It leaves motion commands alone. The worker also checks extrusion coordinates against the configured build volume.
 
+## Slice warnings
+
+**Jobs** shows a warning count on each affected slice. Open the job to read the messages above the layer preview. They appear again when you choose **Upload only** or **Print**. If OrcaSlicer refers to `model.stl`, it means the prepared model for that job.
+
+For a floating cantilever or unsupported region, choose **Edit & re-slice** and review the orientation and [support settings](#infill-and-supports). Re-slice to check the new result. Older jobs that saved only the warning category also need a new slice to recover the details.
+
 ## Infill and supports
 
 In **Prepare**, tap the infill percentage beside **Slice plate**. You can also scroll below the material and layer controls.

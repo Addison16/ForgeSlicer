@@ -684,26 +684,71 @@ def read_layer(path: Path, index: Path, layer: int) -> dict:
     rows = json.loads(Path(index).read_text(encoding="ascii"))
     if not 0 <= layer < len(rows):
         raise ValueError("Choose an available layer.")
+    with Path(path).open("rb") as code:
+        return _layer(code, rows, layer, _MAX_PREVIEW)
+
+
+def _layer(code, rows, layer, limit):
     offset, z, state = rows[layer]
-    end = rows[layer + 1][0] if layer + 1 < len(rows) else Path(path).stat().st_size
+    end = rows[layer + 1][0] if layer + 1 < len(rows) else math.inf
     m = _Motion(*state)
     segments = []
     step, total = 1, 0
-    with Path(path).open("rb") as code:
-        code.seek(offset)
-        for raw in code:
-            if offset >= end:
-                break
-            offset += len(raw)
-            x, y = m.x, m.y
-            arc = m.step(raw.partition(b";")[0].strip().upper())
-            if arc is None:
-                continue
-            for segment in _draw(x, y, m.x, m.y, arc):
-                if total % step == 0:
-                    segments.append(segment)
-                    if len(segments) > _MAX_PREVIEW:
-                        segments = segments[::2]
-                        step *= 2
-                total += 1
+    code.seek(offset)
+    for raw in code:
+        if offset >= end:
+            break
+        offset += len(raw)
+        x, y = m.x, m.y
+        arc = m.step(raw.partition(b";")[0].strip().upper())
+        if arc is None:
+            continue
+        for segment in _draw(x, y, m.x, m.y, arc):
+            if total % step == 0:
+                segments.append(segment)
+                if len(segments) > limit:
+                    segments = segments[::2]
+                    step *= 2
+            total += 1
     return {"z": z, "segments": segments, "simplified": step > 1, "total": total}
+
+
+# A phone receives one bounded drawing, not hundreds of individual layer requests.
+_STACK_SEGMENTS = 150_000
+_STACK_BYTES = 7 * _MIB
+_STACK_LAYERS = 512
+
+
+def read_stack(path: Path, index: Path) -> bytes:
+    """Read indexed extrusion paths, including jobs saved before 3D review.
+
+    Little-endian float32: layer count, sampled flag, (Z, cumulative segment
+    count) per layer, then (x0, y0, x1, y1, bottom Z, top Z) per segment.
+    Preserve the original layer numbers and heights even where detail is sampled.
+    """
+    rows = json.loads(index.read_text(encoding="ascii"))
+    count = len(rows)
+    if not 1 <= count <= 50_000:
+        raise ValueError("No printable layers in this job.")
+    stride = max(1, math.ceil(path.stat().st_size / _STACK_BYTES), math.ceil(count / _STACK_LAYERS))
+    selected = set(range(0, count, stride)) | {count - 1}
+    header = np.empty(2 + 2 * count, dtype="<f4")
+    header[:2] = count, len(selected) < count
+    data = np.empty((_STACK_SEGMENTS, 6), dtype="<f4")
+    used = 0
+    with path.open("rb") as code:
+        for n, (_, z, _) in enumerate(rows):
+            if n in selected:
+                limit = min(_MAX_PREVIEW, (_STACK_SEGMENTS - used) // len(selected))
+                layer = _layer(code, rows, n, limit)
+                selected.remove(n)
+                if layer["simplified"]:
+                    header[1] = 1
+                end = used + len(layer["segments"])
+                if end > used:
+                    data[used:end, :4] = layer["segments"]
+                    data[used:end, 4] = rows[n - 1][1] if n else 0
+                    data[used:end, 5] = z
+                    used = end
+            header[2 + 2 * n : 4 + 2 * n] = z, used
+    return header.tobytes() + data[:used].tobytes()

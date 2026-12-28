@@ -10,6 +10,17 @@ const unit = (v) => {
 }
 const times = (v, s) => v.map((a) => a * s)
 
+function cameraAxes(yaw, pitch) {
+  const u = Math.cos(yaw),
+    v = Math.sin(yaw),
+    cp = Math.cos(pitch),
+    sp = Math.sin(pitch)
+  const right = [u, v, 0],
+    up = [-v * sp, u * sp, cp],
+    eye = [v * cp, -u * cp, sp]
+  return { right, up, eye }
+}
+
 function rgb(hex) {
   const match = /^#?([\da-f]{6})$/i.exec(hex)
   const n = match ? parseInt(match[1], 16) : 0xff741d
@@ -116,7 +127,7 @@ function orient(src, rotation, out = new Float32Array(src.length)) {
 }
 
 // Shared input and sizing. Redraw on demand instead of keeping a phone GPU active.
-function stage(container, model, paint, onFace) {
+function stage(container, label, paint, onFace, home = 'iso') {
   const box = document.createElement('div'),
     bed = document.createElement('canvas')
   Object.assign(box.style, {
@@ -133,8 +144,7 @@ function stage(container, model, paint, onFace) {
   box.setAttribute('role', 'application')
   box.setAttribute(
     'aria-label',
-    (model ? '3D model. Drag or use arrows to orbit. ' : 'Print layer. Drag or use arrows to pan. ') +
-      'Pinch or use plus and minus to zoom. Home to reset.',
+    label + '. Drag or use arrows to orbit. Shift or two fingers to pan. Pinch or use plus and minus to zoom. Home to reset.',
   )
   function addCanvas(canvas) {
     Object.assign(canvas.style, {
@@ -192,7 +202,7 @@ function stage(container, model, paint, onFace) {
     invalidate()
   }
   function reset() {
-    view(model ? 'iso' : 'top')
+    view(home)
   }
   function fitBed() {
     reset()
@@ -207,7 +217,7 @@ function stage(container, model, paint, onFace) {
     invalidate()
   }
   function move(x, y, pan = false) {
-    if (!model || pan) {
+    if (pan) {
       state.x += x
       state.y += y
     } else {
@@ -465,26 +475,27 @@ void main() {
   color=vec4(base.rgb*max(.46,1.-.052*shade),1.);
 }`
 
-function gpuRenderer(canvas, gl) {
-  function program(vert, frag) {
-    const p = gl.createProgram()
-    for (const [kind, src] of [
-      [gl.VERTEX_SHADER, vert],
-      [gl.FRAGMENT_SHADER, frag],
-    ]) {
-      const s = gl.createShader(kind)
-      gl.shaderSource(s, src)
-      gl.compileShader(s)
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s))
-      gl.attachShader(p, s)
-      gl.deleteShader(s)
-    }
-    gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p))
-    return { p, at: (name) => gl.getUniformLocation(p, name) }
+function program(gl, vert, frag) {
+  const p = gl.createProgram()
+  for (const [kind, src] of [
+    [gl.VERTEX_SHADER, vert],
+    [gl.FRAGMENT_SHADER, frag],
+  ]) {
+    const s = gl.createShader(kind)
+    gl.shaderSource(s, src)
+    gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s))
+    gl.attachShader(p, s)
+    gl.deleteShader(s)
   }
-  const mesh = program(meshVertex, meshFragment),
-    quad = program(quadVertex, quadFragment)
+  gl.linkProgram(p)
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p))
+  return { p, at: (name) => gl.getUniformLocation(p, name) }
+}
+
+function gpuRenderer(canvas, gl) {
+  const mesh = program(gl, meshVertex, meshFragment),
+    quad = program(gl, quadVertex, quadFragment)
   const buffer = gl.createBuffer(),
     fbo = gl.createFramebuffer()
   const color = gl.createTexture(),
@@ -733,7 +744,7 @@ export function mountModel(container, url, options = {}) {
     appliedRotation,
     loading = true,
     dead = false
-  const stageUI = stage(container, true, paint, options.onFace)
+  const stageUI = stage(container, '3D model', paint, options.onFace)
   const note = document.createElement('span')
   Object.assign(note.style, {
     position: 'absolute',
@@ -787,20 +798,14 @@ export function mountModel(container, url, options = {}) {
   }
   function paint(ctx, w, h, state) {
     const { yaw, pitch, zoom, whole } = state
-    const u = Math.cos(yaw),
-      v = Math.sin(yaw),
-      cp = Math.cos(pitch),
-      sp = Math.sin(pitch)
-    const right = [u, v, 0],
-      up = [-v * sp, u * sp, cp],
-      eye = [v * cp, -u * cp, sp]
+    const { right, up, eye } = cameraAxes(yaw, pitch)
     const [sx, sy, sz] = bounds() || [0, 0, 0]
     const span = (axis, a, b) => Math.abs(axis[0]) * a + Math.abs(axis[1]) * b
     const bedX = span(right, plate.w + 24, plate.d + 24),
       bedY = span(up, plate.w + 24, plate.d + 24)
     const mx = span(right, sx, sy),
       my = span(up, sx, sy)
-    const top = my * 0.5 + cp * sz,
+    const top = my * 0.5 + up[2] * sz,
       bottom = my * 0.5
     const availableW = w * 0.93,
       availableH = h * 0.9
@@ -815,7 +820,7 @@ export function mountModel(container, url, options = {}) {
     const px = (whole ? limit : Math.max(limit, detail)) * zoom
     const blend = whole ? 0 : clamp((detail / limit - 0.9) * 2, 0, 1)
     const fullCenter = (Math.max(top, bedY / 2) - Math.max(bottom, bedY / 2)) * 0.5
-    const center = fullCenter + (cp * sz * 0.5 - fullCenter) * blend
+    const center = fullCenter + (up[2] * sz * 0.5 - fullCenter) * blend
     const x = w / 2 + state.x,
       y = h / 2 + state.y + center * px
     // Hide the separate bed canvas too. Some compositors retain its last grid
@@ -880,16 +885,199 @@ export function mountModel(container, url, options = {}) {
   return { ready: load(), update, reset, zoom, fitBed, view, bounds, dispose }
 }
 
+// Each instance is one extrusion move in millimeters. The same strip describes
+// all six faces of a short bead, so rotating a job never rebuilds its geometry.
+const pathVertex = `#version 300 es
+layout(location=0) in vec4 ends;
+layout(location=1) in vec2 heights;
+uniform vec3 right, up, towards, focus;
+uniform vec2 pan, bed;
+uniform float radius;
+out vec3 position;
+out vec2 section;
+flat out float outside;
+const int corners[14] = int[14](0,1,2,3,7,1,5,0,4,2,6,7,4,5);
+void main() {
+  int corner = corners[gl_VertexID];
+  vec3 local = vec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1);
+  vec2 delta = ends.zw - ends.xy;
+  vec2 axis = delta / max(length(delta), .00001);
+  vec2 side = vec2(-axis.y, axis.x);
+  section = local.yz * 2. - 1.;
+  vec2 xy = mix(ends.xy, ends.zw, local.x)
+          + radius * (section.x * side + (local.x - .5) * axis);
+  position = vec3(xy, mix(heights.x, heights.y, local.z)) - focus;
+  gl_Position = vec4(pan + vec2(dot(position,right), dot(position,up)), dot(position,towards), 1.);
+  outside = any(lessThan(min(ends.xy,ends.zw),vec2(0.))) || any(greaterThan(max(ends.xy,ends.zw),bed)) ? 1. : 0.;
+}`
+const pathFragment = `#version 300 es
+precision highp float;
+in vec3 position;
+in vec2 section;
+flat in float outside;
+uniform vec3 light;
+uniform bool current;
+out vec4 color;
+void main() {
+  vec3 normal = normalize(cross(dFdx(position),dFdy(position)));
+  float curve = abs(section.x * section.y);
+  float diffuse = .66 + .47 * max(0.,dot(light,normal));
+  vec3 tint = current ? vec3(1.,.61,.17) : vec3(.96,.39,.105);
+  if (outside > .5) tint = vec3(1.,.12,.22);
+  color = vec4(tint * diffuse * (1. - .24 * curve * curve) + .055 * (1. - curve), 1.);
+}`
+
+function pathRenderer(canvas, gl) {
+  const { p, at } = program(gl, pathVertex, pathFragment)
+  const buffers = [gl.createBuffer(), gl.createBuffer()]
+  const cached = []
+  function draw(camera, base, count, active) {
+    const { right, up, eye, focus, plate, px, x, y, w, h, diameter } = camera
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthFunc(gl.LEQUAL)
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    gl.useProgram(p)
+    gl.uniform3fv(at('focus'), focus)
+    gl.uniform2f(at('pan'), (2 * x) / w - 1, 1 - (2 * y) / h)
+    gl.uniform3fv(at('right'), times(right, 2 * px / w))
+    gl.uniform3fv(at('up'), times(up, 2 * px / h))
+    gl.uniform3fv(at('towards'), times(eye, -1 / (plate.w + plate.d + 400)))
+    gl.uniform3fv(at('light'), unit(eye.map((v, i) => v + 0.65 * up[i] - 0.48 * right[i])))
+    gl.uniform2f(at('bed'), plate.w, plate.d)
+    gl.uniform1f(at('radius'), Math.max(diameter, 0.8 / px) / 2)
+    function batch(slot, paths, size) {
+      if (!size) return
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffers[slot])
+      if (cached[slot] !== paths) {
+        gl.bufferData(gl.ARRAY_BUFFER, paths, gl.DYNAMIC_DRAW)
+        if (gl.getError() !== gl.NO_ERROR) throw Error('Toolpath buffer unavailable')
+        cached[slot] = paths
+      }
+      for (const i of [0, 1]) {
+        gl.enableVertexAttribArray(i)
+        gl.vertexAttribPointer(i, i ? 2 : 4, gl.FLOAT, false, 24, i * 16)
+        gl.vertexAttribDivisor(i, 1)
+      }
+      gl.uniform1i(at('current'), slot)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 14, size)
+    }
+    if (eye[2] > 0) batch(1, active, active.length / 6)
+    batch(0, base, count)
+    if (eye[2] <= 0) batch(1, active, active.length / 6)
+  }
+  return {
+    draw,
+    dispose() {
+      for (const buffer of buffers) gl.deleteBuffer(buffer)
+      gl.deleteProgram(p)
+      cached.length = 0
+    },
+  }
+}
+
+// Preserve orbit and underside inspection without WebGL. Parallel layers can
+// be painted in height order, reversing the order when viewed from below.
+function drawPathLayers(ctx, camera, base, count, active) {
+  const { right, up, eye, focus, px, x, y, diameter } = camera
+  const below = eye[2] < 0
+  const size = diameter * px
+  ctx.save()
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  function layer(paths, start, end, selected) {
+    if (start === end) return
+    const z0 = paths[start + 4], z1 = paths[start + 5]
+    const line = new Path2D(), overflow = new Path2D()
+    let outside = false
+    for (let k = start; k < end; k += 6) {
+      const a = paths[k], b = paths[k + 1], c = paths[k + 2], d = paths[k + 3]
+      const off = Math.min(a, c, b, d) < 0 || Math.max(a, c) > camera.plate.w || Math.max(b, d) > camera.plate.d
+      const path = off ? overflow : line
+      outside ||= off
+      path.moveTo(a, b)
+      path.lineTo(c, d)
+    }
+    const h = (z1 - z0) * up[2] * px
+    ctx.save()
+    ctx.translate(x - px * dot(focus, right), y + px * dot(focus, up) - px * up[2] * (below ? z0 : z1))
+    // A side-on XY plane has zero area. Use a screen-space stroke at the horizon.
+    const sine = Math.abs(eye[2]) < 0.001 ? (below ? -0.001 : 0.001) : eye[2]
+    const matrix = new DOMMatrix([px * right[0], px * right[1] * sine, px * right[1], -px * right[0] * sine, 0, 0])
+    function stroke(path, color, width, shift) {
+      const projected = new Path2D()
+      projected.addPath(path, matrix)
+      ctx.save()
+      ctx.translate(0, shift)
+      ctx.lineWidth = width
+      ctx.strokeStyle = color
+      ctx.stroke(projected)
+      ctx.restore()
+    }
+    const width = Math.max(.8, size * Math.abs(sine), h)
+    if (h > 0.4) stroke(line, '#bc5118', Math.max(h + 0.7, width), below ? -h / 2 : h / 2)
+    stroke(line, selected ? '#f87924' : '#dc6923', width, 0)
+    if (selected && size > 1.45) stroke(line, '#ffbe61', width * .38, 0)
+    if (outside) stroke(overflow, '#ff4254', Math.max(width, 1.25), 0)
+    ctx.restore()
+  }
+  if (below) layer(active, 0, active.length, true)
+  let k = below ? count * 6 : 0
+  while (below ? k > 0 : k < count * 6) {
+    const first = k, z = base[below ? k - 1 : k + 5]
+    do { k += below ? -6 : 6 }
+    while ((below ? k > 0 : k < count * 6) && base[below ? k - 1 : k + 5] === z)
+    layer(base, Math.min(k, first), Math.max(k, first), false)
+  }
+  if (!below) layer(active, 0, active.length, true)
+  ctx.restore()
+}
+
+function pathBounds(paths, previous = null) {
+  if (!paths.length) return previous
+  let [x0, y0, x1, y1] = previous || [Infinity, Infinity, -Infinity, -Infinity]
+  for (let k = 0; k < paths.length; k += 6) {
+    x0 = Math.min(x0, paths[k], paths[k + 2])
+    y0 = Math.min(y0, paths[k + 1], paths[k + 3])
+    x1 = Math.max(x1, paths[k], paths[k + 2])
+    y1 = Math.max(y1, paths[k + 1], paths[k + 3])
+  }
+  return [x0, y0, x1, y1]
+}
+
+function decodeStack(buffer, layers) {
+  const data = new Float32Array(buffer)
+  const start = 2 + layers * 2
+  if (data[0] !== layers || data.length < start || data.length !== start + 6 * data[start - 1])
+    throw Error('Incomplete 3D preview')
+  const paths = data.subarray(start)
+  return { data, paths, bounds: pathBounds(paths), sampled: !!data[1], height: data[start - 2] }
+}
+
 export function mountLayer(container, options = {}) {
-  let plate,
-    lines,
-    overflow,
-    initial,
-    extent,
-    dead = false
-  const opts = { ...options }
-  const stageUI = stage(container, false, paint, options.onFace)
+  const opts = { index: 0, ...options }
+  const plate = sheet(dimension(opts.width), dimension(opts.depth))
+  const diameter = clamp(+opts.lineWidth || 0.42, 0.05, 2)
+  const stageUI = stage(container, 'Sliced print', paint, opts.onFace, opts.layers ? 'iso' : 'top')
+  const canvas = document.createElement('canvas')
   const note = document.createElement('span')
+  let dead = false, gpu, stack, bounds, active = new Float32Array(), outside = false
+  const gl = opts.layers && canvas.getContext('webgl2', { alpha: true, antialias: true, preserveDrawingBuffer: true })
+  function disableGPU() {
+    gpu?.dispose()
+    gpu = null
+    canvas.remove()
+    if (!dead) stageUI.invalidate()
+  }
+  if (gl) {
+    try {
+      gpu = pathRenderer(canvas, gl)
+      stageUI.addCanvas(canvas)
+      canvas.addEventListener('webglcontextlost', disableGPU, { once: true })
+    } catch {
+      disableGPU()
+    }
+  }
   Object.assign(note.style, {
     position: 'absolute',
     bottom: '4px',
@@ -905,111 +1093,82 @@ export function mountLayer(container, options = {}) {
     maxWidth: '95%',
   })
   note.setAttribute('role', 'status')
-  note.hidden = true
   stageUI.box.append(note)
   function update(delta = {}) {
     if (dead) return
+    if (delta.stack) stack = decodeStack(delta.stack, opts.layers)
     Object.assign(opts, delta)
-    const w = dimension(opts.width),
-      d = dimension(opts.depth)
-    if (!plate || w !== plate.w || d !== plate.d) {
-      plate = sheet(w, d)
-      initial = null
+    if ('segments' in delta || delta.stack) {
+      // The selected layer always uses the dedicated layer endpoint, even
+      // when the overview had to skip this layer to stay within its budget.
+      if (stack && !opts.segments) {
+        // Clip immediately while scrubbing, before the detailed layer arrives.
+        const start = opts.index ? stack.data[2 * opts.index + 1] : 0
+        active = stack.paths.subarray(6 * start, 6 * stack.data[2 * opts.index + 3])
+        opts.z = stack.data[2 * opts.index + 2]
+      } else {
+        const top = opts.z ?? 0.2
+        const bottom = opts.index ? (stack?.data[2 * opts.index] ?? top - (opts.layerHeight || 0.2)) : 0
+        const segments = opts.segments || []
+        active = new Float32Array(segments.length * 6)
+        for (let n = 0; n < segments.length; n++) {
+          active.set(segments[n], 6 * n)
+          active[6 * n + 4] = bottom
+          active[6 * n + 5] = top
+        }
+      }
+      const current = pathBounds(active)
+      outside = current && (current[0] < 0 || current[1] < 0 || current[2] > plate.w || current[3] > plate.d)
+      bounds = pathBounds(active, bounds)
     }
-    lines = new Path2D()
-    overflow = new Path2D()
-    let x0 = Infinity,
-      x1 = -Infinity,
-      y0 = Infinity,
-      y1 = -Infinity
-    let outside = false
-    for (const [x, y, u, v] of opts.segments || []) {
-      if (!Number.isFinite(x + y + u + v)) continue
-      x0 = Math.min(x0, x, u)
-      x1 = Math.max(x1, x, u)
-      y0 = Math.min(y0, y, v)
-      y1 = Math.max(y1, y, v)
-      const off = Math.min(x, u) < 0 || Math.max(x, u) > w || Math.min(y, v) < 0 || Math.max(y, v) > d
-      const path = off ? overflow : lines
-      if (off) outside = true
-      path.moveTo(x, y)
-      path.lineTo(u, v)
-    }
-    if (x0 <= x1) {
-      if (!initial) initial = { x0, x1, y0, y1 }
-      // Never zoom in while the slider is moving. Relative motion between
-      // successive layers stays meaningful as parts taper or disappear.
-      initial.x0 = Math.min(initial.x0, x0)
-      initial.x1 = Math.max(initial.x1, x1)
-      initial.y0 = Math.min(initial.y0, y0)
-      initial.y1 = Math.max(initial.y1, y1)
-      extent = initial
-    } else extent = null
-    note.textContent = [outside && 'Red paths extend past the bed', opts.simplified && 'Simplified preview']
-      .filter(Boolean)
-      .join(' · ')
+    note.textContent = [
+      outside && 'Red paths extend past the bed',
+      (opts.simplified || ((!opts.single || !opts.segments) && stack?.sampled)) && 'Simplified preview',
+    ].filter(Boolean).join(' · ')
     note.hidden = !note.textContent
     stageUI.invalidate()
   }
   function paint(ctx, w, h, state) {
-    const bedFit = Math.min(w / (plate.w + 24), h / (plate.d + 24)) * 0.95
-    let cx = plate.w / 2,
-      cy = plate.d / 2,
-      fit = bedFit
-    if (extent && !state.whole) {
-      const { x0, x1, y0, y1 } = extent
-      fit = Math.max(bedFit, 0.77 * Math.min(w / Math.max(4, x1 - x0), h / Math.max(4, y1 - y0)))
-      cx = (x0 + x1) * 0.5
-      cy = (y0 + y1) * 0.5
+    const { right, up, eye } = cameraAxes(state.yaw, state.pitch)
+    const full = !opts.single && stack
+    const count = full && opts.index ? stack.data[2 * opts.index + 1] : 0
+    // The whole print sets the pivot, even when the slider hides upper layers.
+    const area = !state.whole && (full?.bounds || bounds)
+    const [x0, y0, x1, y1] = area || [-12, -12, plate.w + 12, plate.d + 12]
+    const height = full ? stack.height : 0
+    const focus = [(x0 + x1) / 2, (y0 + y1) / 2, full ? height / 2 : (opts.z ?? 0.2)]
+    const span = (axis) => Math.max(4, Math.abs(axis[0]) * (x1 - x0) +
+      Math.abs(axis[1]) * (y1 - y0) + Math.abs(axis[2]) * height)
+    const px = (area ? .77 : .95) * Math.min(w / span(right), h / span(up)) * state.zoom
+    const x = w / 2 + state.x, y = h / 2 + state.y
+    if (state.pitch > 0) {
+      const offset = [plate.w / 2 - focus[0], plate.d / 2 - focus[1], full ? -focus[2] : 0]
+      drawSheet(ctx, plate, x + px * dot(right, offset), y - px * dot(up, offset), px, right, up)
     }
-    // Looking up from the front reverses Y, just like the model's bottom view.
-    const below = state.pitch < 0
-    const px = fit * state.zoom,
-      screenY = below ? px : -px,
-      originX = w / 2 + state.x - px * cx,
-      originY = h / 2 + state.y - screenY * cy
-    if (!below) {
-      drawSheet(
-        ctx,
-        plate,
-        originX + (px * plate.w) / 2,
-        originY - (px * plate.d) / 2,
-        px,
-        [1, 0, 0],
-        [0, 1, 0],
-      )
+    const camera = { right, up, eye, focus, x, y, w, h, plate, px, diameter }
+    if (gpu) {
+      if (canvas.width !== ctx.canvas.width) canvas.width = ctx.canvas.width
+      if (canvas.height !== ctx.canvas.height) canvas.height = ctx.canvas.height
+      try {
+        gpu.draw(camera, stack?.paths, count, active)
+      } catch {
+        disableGPU()
+      }
     }
-    ctx.save()
-    ctx.translate(originX, originY)
-    ctx.scale(px, screenY)
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    const diameter = clamp(+opts.lineWidth || 0.42, 0.05, 2)
-    ctx.lineWidth = Math.max(0.75 / px, diameter)
-    ctx.strokeStyle = '#f87924'
-    ctx.stroke(lines)
-    if (diameter * px > 1.45) {
-      ctx.lineWidth = diameter * 0.38
-      ctx.strokeStyle = '#ffbe61'
-      ctx.stroke(lines)
-    }
-    ctx.lineWidth = Math.max(1.25 / px, diameter)
-    ctx.strokeStyle = '#ff4254'
-    ctx.stroke(overflow)
-    ctx.restore()
+    if (!gpu) drawPathLayers(ctx, camera, stack?.paths, count, active)
   }
-  update()
+  update(options)
   const { reset, fitBed, zoom, view } = stageUI
   return {
-    update,
-    reset,
-    fitBed,
-    zoom,
-    view,
+    update, reset, fitBed, zoom, view,
     dispose() {
+      if (dead) return
       dead = true
+      disableGPU()
+      gl?.getExtension('WEBGL_lose_context')?.loseContext()
       stageUI.dispose()
-      plate = lines = overflow = initial = extent = opts.segments = null
+      canvas.width = canvas.height = 1
+      stack = bounds = active = opts.segments = opts.stack = null
     },
   }
 }

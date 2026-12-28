@@ -175,6 +175,7 @@ async function api(path, body, method, signal) {
   } catch {
     throw Error('Server unreachable. Check Wi-Fi or your VPN, then check job status before resending.')
   }
+  if (res.ok && res.headers.get('content-type') === 'application/octet-stream') return res.arrayBuffer()
   const result = await res.json().catch(() => null)
   if (!res.ok) {
     const detail = result?.detail
@@ -297,6 +298,9 @@ function clean() {
   nex.unmount()
   viewer?.dispose()
   viewer = null
+  clearTimeout(layerTimer)
+  layerRequest?.abort()
+  stackRequest?.abort()
   layerView?.dispose()
   layerView = null
   layerSeq++
@@ -845,19 +849,19 @@ function sliceSettings() {
   ${btn('export-project','Export editable 3MF','file-box','wide gap')}
   ${!db.slicer ? note('OrcaSlicer is missing on this server. Check ORCA_BIN.', 'triangle-alert', 'warn') : ''}`
 }
-function viewTools(model = false) {
+function viewTools() {
   return `<div class="tools">
     <div class="view-faces" role="group" aria-label="Preview direction">
       ${btn('view', 'Top', '', '', 'top', 'aria-label="Top view" aria-pressed="false"')}
       ${btn('view', 'Bottom', '', '', 'bottom', 'aria-label="Bottom view" aria-pressed="false"')}
     </div>
     ${ib('view', 'scan-line', 'Fit bed', 'bed')}
-    ${model ? ib('view', 'box', 'Isometric', 'iso') : ''}
+    ${ib('view', 'box', 'Isometric', 'iso')}
     ${ib('view', 'rotate-ccw', 'Reset view', 'reset')}
   </div>`
 }
 function showFace(face) {
-  for (const button of $$('.view-faces button')) button.setAttribute('aria-pressed', button.dataset.v === face)
+  for (const button of $$('.view-faces [data-action="view"]')) button.setAttribute('aria-pressed', button.dataset.v === face)
 }
 function prepare() {
   const m = draft && find('models', draft.model)
@@ -902,7 +906,7 @@ function prepare() {
         ),
       )
       .join('')}</div>
-    </div>${viewTools(true)}
+    </div>${viewTools()}
     <div class="below"><span id="fitmsg"></span><span id="dims"></span></div>
     <details class="annotation"><summary>${i('info', 15)} Model notes & gestures</summary><p>Drag to orbit or tap Bottom to look underneath. Pinch to zoom. These controls only move the camera. Use Move & scale to change the print.</p>${m.description ? `<p>${esc(m.description)}</p>` : ''}</details>
     </div><div id="config">${sliceSettings()}</div>
@@ -998,11 +1002,34 @@ function lastTransfer(j) {
 const stateLabel = (s) =>
   ({ ready: 'Sliced', slicing: 'Slicing', queued: 'Queued', failed: 'Failed', cancelled: 'Cancelled' })[s] ||
   s
+function sliceWarnings(j) {
+  // Earlier jobs saved the class alone. The temporary Orca result is gone.
+  const messages = (j.metrics?.warnings || []).map((warning) => {
+    if (warning === 'slicing_warning_non_critical')
+      return 'This job was saved without warning details. Choose Edit & re-slice to check again.'
+    if (warning === 'config_value_substituted')
+      return 'OrcaSlicer replaced a setting. Choose Edit & re-slice to see which value changed.'
+    return warning
+  })
+  return [...new Set(messages)]
+}
+function warningPanel(j) {
+  const warnings = sliceWarnings(j)
+  if (!warnings.length) return ''
+  const title = warnings.length === 1 ? 'Slice warning' : 'Slice warnings'
+  return note(
+    `<strong>${title}</strong>` + warnings.map((w) => `<div class="slice-warning">${esc(w)}</div>`).join(''),
+    'triangle-alert',
+    'warn',
+  )
+}
 function jobContent(j) {
+  const count = sliceWarnings(j).length
   return `${thumb(j)}<span class="grow">
   <strong class="truncate">${esc(j.title)}</strong>
   <small>${esc(machine(j.machine).name)} · ${esc(j.metrics?.effective?.filament || j.options.filament || 'PLA')}</small>
   <small>${date(j.created)}${j.kind === 'project' ? ' · 3MF' : j.metrics ? ' · ' + duration(j.metrics.time_seconds) : ''}</small>
+  ${count ? `<small class="job-warnings">${i('triangle-alert', 14)} ${count} slice warning${count === 1 ? '' : 's'}</small>` : ''}
   ${j.state === 'slicing' ? progress(j.progress) : ''}</span>
   <span class="pill ${esc(j.state)}">${esc(lastTransfer(j))}</span>${i('chevron-right', 16)}`
 }
@@ -1094,7 +1121,7 @@ function review() {
       html +
       (['queued', 'slicing'].includes(j.state)
         ? `<div id="waiting">${jobProgress(j)}</div>`
-        : `<div class="panel pad"><h2>${j.state === 'failed' ? 'Job failed' : 'Job cancelled'}</h2><p>${esc(j.error || 'Your original model is still in the library.')}</p><div class="row">${retry + del}</div></div>`)
+        : `<div class="panel pad"><h2>${j.state === 'failed' ? 'Job failed' : 'Job cancelled'}</h2><p class="job-error">${esc(j.error || 'Your original model is still in the library.')}</p><div class="row">${retry + del}</div></div>`)
     return
   }
   if(j.kind==='project'){
@@ -1114,11 +1141,23 @@ function review() {
     printerList[0]
   page.innerHTML =
     html +
-    `<div class="studio"><div class="stage">
+    warningPanel(j) +
+    `<div class="studio"><div class="stage" id="slice-stage">
+  <div class="row slice-tools">
+    <div class="view-faces" role="group" aria-label="Slice preview mode">
+      ${btn('slice-mode', '3D print', 'box', '', 'stack', 'aria-pressed="true"')}
+      ${btn('slice-mode', 'Single layer', 'layers', '', 'single', 'aria-pressed="false"')}
+    </div>
+    ${ib('expand-slice', 'maximize-2', 'Expand slice preview')}
+  </div>
   <div class="viewport layer"><div id="layer"></div></div>
   ${viewTools()}
-  <div class="below"><strong id="level"></strong><span id="z">Toolpath</span><span id="layerhint">Extrusion paths</span></div>
-  <div class="row scrub">${ib('step', 'minus', 'Previous layer', -1)}<input type="range" min="1" max="${stats.layers}" step="1" value="1" id="slider" aria-label="Layer">${ib('step', 'plus', 'Next layer', 1)}</div>
+  <div class="below"><strong id="level"></strong><span id="z"></span><span id="layerhint">Loading 3D…</span></div>
+  <div class="row scrub">
+    ${ib('layer-edge', 'chevron-left', 'First layer', 'first') + ib('step', 'minus', 'Previous layer', -1)}
+    <input type="range" min="1" max="${stats.layers}" step="1" value="${stats.layers}" id="slider" aria-label="Layer">
+    ${ib('step', 'plus', 'Next layer', 1) + ib('layer-edge', 'chevron-right', 'Last layer', 'last')}
+  </div>
   </div>
   <div><div class="stats">${stat('clock', 'Print time', duration(stats.time_seconds)) + stat('cable', 'Material', fmt(stats.grams) + ' g') + stat('coins', 'Cost', '$' + Number(stats.cost).toFixed(2))}</div>
   <section class="panel pad"><div class="headline minor"><h2>Plate summary</h2><span class="pill ready">Sliced</span></div>
@@ -1140,22 +1179,64 @@ function review() {
   ])}
   </section>
   ${printCode.review(j)}
-  ${stats.warnings.map((w) => note(esc(w), 'triangle-alert', 'warn')).join('')}
   <div class="row equal gap">${needsSlice ? '' : retry}<a class="button" href="/api/jobs/${j.id}/download" download>${i('download')} G-code</a>${del}</div>
   ${btn('estimate','Plate cost & pricing','coins','wide gap',j.id)}
   <div id="spool-info"></div>
   ${j.history.length ? group('Transfer history', j.history.map((h) => pairs([[date(h.at), h.name + ' · ' + h.state]]) + (h.usage ? note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + (h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : '')) : db.spoolman && ['uploaded', 'started'].includes(h.state) ? btn('usage', 'Record usage', 'cable', 'wide', h.request_id) : '')).join(''), 'history', true) : ''}
   ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
   <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
-  </div></div>`
-  layerView = mountLayer($('#layer'), { ...ma, onFace: showFace })
-  loadLayer(0)
+  </div></div><dialog id="slice-dialog" aria-label="Sliced print preview"></dialog>`
+  layerView = mountLayer($('#layer'), {
+    ...ma, layers: stats.layers, lineWidth: a.nozzle * 1.05, layerHeight: a.layer, onFace: showFace,
+  })
+  loadLayer(stats.layers - 1)
+  loadStack(j)
   checkSpool(j)
 }
 function pairs(rows) {
   return `<dl>${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`
 }
-let layerTimer
+let layerTimer, layerRequest, stackRequest
+function sliceMode(mode) {
+  for (const button of $$('[data-action="slice-mode"]')) button.setAttribute('aria-pressed', button.dataset.v === mode)
+  layerView.update({ single: mode === 'single' })
+}
+function expandSlice(_, button) {
+  const dialog = $('#slice-dialog')
+  if (dialog.open) return dialog.close()
+  const stage = $('#slice-stage'), studio = stage.parentElement
+  function toggle(expanded) {
+    button.innerHTML = i(expanded ? 'x' : 'maximize-2')
+    button.title = expanded ? 'Close expanded preview' : 'Expand slice preview'
+    button.setAttribute('aria-label', button.title)
+  }
+  dialog.onclose = () => {
+    studio.prepend(stage)
+    toggle(false)
+    button.focus({ preventScroll: true })
+  }
+  dialog.append(stage)
+  toggle(true)
+  dialog.showModal()
+  button.focus({ preventScroll: true })
+}
+async function loadStack(j) {
+  const request = new AbortController()
+  stackRequest = request
+  try {
+    const stack = await api('jobs/' + j.id + '/toolpaths', undefined, 'GET', request.signal)
+    if (request.signal.aborted) return
+    if (!(stack instanceof ArrayBuffer)) throw Error('Missing preview')
+    layerView.update({ stack })
+    $('#layerhint').textContent = 'Drag to orbit'
+  } catch (e) {
+    if (request.signal.aborted) return
+    if (e.status === 401) return report(e)
+    sliceMode('single')
+    $('[data-action="slice-mode"][data-v="stack"]').disabled = true
+    $('#layerhint').textContent = '3D unavailable'
+  }
+}
 function loadLayer(n) {
   const j = find('jobs', routeId)
   if (!layerView || !j) return
@@ -1164,17 +1245,19 @@ function loadLayer(n) {
   $('#slider').value = currentLayer + 1
   $('#level').textContent = `Layer ${currentLayer + 1} / ${j.metrics.layers}`
   $('#z').textContent = 'Loading…'
+  layerView.update({ index: currentLayer, segments: null, simplified: false })
   clearTimeout(layerTimer)
+  layerRequest?.abort()
   layerTimer = setTimeout(async () => {
+    layerRequest = new AbortController()
     try {
-      const payload = await api('jobs/' + j.id + '/layer?n=' + currentLayer)
+      const payload = await api('jobs/' + j.id + '/layer?n=' + currentLayer, undefined, 'GET', layerRequest.signal)
       if (seq !== layerSeq) return
-      layerView.update(payload)
+      layerView.update({ ...payload, index: currentLayer })
       $('#z').textContent = 'Z ' + fmt(payload.z) + ' mm'
-      $('#layerhint').textContent = payload.simplified ? 'Sampled paths' : 'Extrusion paths'
     } catch (e) {
       if (seq === layerSeq) {
-        $('#z').textContent = 'Preview failed'
+        $('#z').textContent = 'Layer detail unavailable'
         report(e)
       }
     }
@@ -1190,6 +1273,7 @@ function transfer(start) {
   sheet(
     start ? 'Start printing?' : 'Upload only',
     `<p>${start ? 'The printer will heat and move after confirmation.' : 'Send the G-code to this printer without starting it.'}</p>
+  ${warningPanel(j)}
   ${pairs([
     ['Printer', p.name],
     ['Machine', machine(p.machine).name],
@@ -1743,6 +1827,9 @@ const actions = {
     startDraft(find('models', j.model), j)
   },
   transfer: (v) => transfer(v === 'start'),
+  'slice-mode': sliceMode,
+  'expand-slice': expandSlice,
+  'layer-edge': (v) => loadLayer(v === 'last' ? Number($('#slider').max) - 1 : 0),
   step: (v) => loadLayer(currentLayer + Number(v)),
   refresh: async () => {
     await refresh()
