@@ -111,8 +111,10 @@ class Transfer:
         self.stage = "Preflight"
         self.metrics = {}
         self.since = time.monotonic()
+        self.notice = ""
 
     def log(self, outcome, **details):
+        self.notice = outcome if outcome in ("Retry", "Checking") else ""
         if self.enabled:
             record(
                 self.stage,
@@ -126,6 +128,7 @@ class Transfer:
     def step(self, stage):
         self.since = time.monotonic()
         self.stage = stage
+        self.notice = ""
         self.metrics = {}
         try:
             yield

@@ -255,6 +255,66 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields["file"].get_filename(), FILE)
         self.assertEqual(fields["file"].get_payload(decode=True), GCODE)
 
+    async def test_stream_upload_counts_only_file_bytes_before_confirmation(self):
+        data = GCODE * 20000
+        self.path.write_bytes(data)
+        counts = []
+
+        class StreamUpload(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                size = 0
+                async for part in request.stream:
+                    counts.append(printer.trace.metrics.get("bytes", 0))
+                    size += len(part)
+                self.length = int(request.headers["content-length"])
+                self.received = size
+                return httpx.Response(
+                    201,
+                    json={
+                        "item": {"root": "gcodes", "path": FILE, "size": len(data)},
+                        "print_started": False,
+                        "print_queued": False,
+                    },
+                )
+
+        transport = StreamUpload()
+        printer = Printer(BASE, transport=transport)
+        await printer.upload(self.path, FILE)
+        self.assertTrue(any(0 < n < len(data) for n in counts))
+        self.assertEqual(counts, sorted(counts))
+        self.assertEqual(counts[-1], printer.trace.metrics["total"])
+        self.assertEqual(counts[-1], len(data))
+        self.assertGreater(transport.received, counts[-1])
+        self.assertEqual(transport.length, transport.received)
+
+    async def test_progress_tracks_verification_retry_without_counting_bytes_twice(self):
+        samples = []
+
+        class Interrupted(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield GCODE[:7]
+                samples.append((printer.trace.stage, printer.trace.metrics["bytes"]))
+                raise httpx.ReadError("interrupted")
+
+        class Retry(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                samples.append((printer.trace.notice, printer.trace.metrics["bytes"]))
+                yield GCODE
+                samples.append((printer.trace.stage, printer.trace.metrics["bytes"]))
+
+        def read(req):
+            self.assertEqual(req.method, "GET")
+            return httpx.Response(
+                200,
+                headers={"Content-Length": str(len(GCODE))},
+                stream=Retry() if samples else Interrupted(),
+            )
+
+        printer = self.build(read)
+        await printer.verify_file(self.path, FILE)
+        self.assertEqual(samples, [("File check", 7), ("Retry", 0), ("File check", len(GCODE))])
+        self.assertEqual(printer.trace.notice, "")
+
     async def test_upload_rejects_unexpected_state(self):
         for change in (
             {"print_started": True},

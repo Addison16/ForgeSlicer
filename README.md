@@ -4,13 +4,15 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.15
+## New in ForgeSlice 0.6.16
+
+**Follow an upload from your phone.** File transfers show the percentage, bytes and elapsed time. After you confirm **Print**, the panel tracks the printer check, upload, verification, queue check and start confirmation. Close it and tap **View progress** on the same job to reopen it. [Follow a transfer](docs/printers.md#follow-a-transfer)
+
+## Transfer history and bug logs
 
 **Check a file without starting a print.** ForgeSlice verifies large uploads in smaller blocks and can recover from repeated interruptions. In **Jobs → Transfer history**, tap **Check file only** to compare a previous upload with the slice. **Send to** shows the saved route and port. When both connections are saved for the same local IP, check for **LAN IP · port 7125**.
 
 **Settings → Bug logs** shows recent errors, transfer stages and retry details. Copy or save a report without including addresses, credentials, filenames or G-code. [Read the troubleshooting guide](docs/printers.md#bug-logs)
-
-## Transfer history
 
 **Check what happened after a lost Moonraker reply.** ForgeSlice rechecks readiness after an interrupted status request. If a print start reply goes missing, it checks which file is active without sending another start. Use **Check Live** or open the job’s **Transfer history** to see where the transfer stopped. [Troubleshoot a transfer](docs/printers.md#when-a-transfer-stops)
 
@@ -63,7 +65,7 @@ On a single-container install, tapping **Bambu Lab account** starts Orca and ope
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.15` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.16` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 
