@@ -27,6 +27,14 @@ class PrinterError(ValueError):
     """Safe error for the authenticated UI. Never include upstream bodies or URLs."""
 
 
+class StartBlocked(PrinterError):
+    """The file or readiness check failed before any start command was sent."""
+
+
+class _Interrupted(PrinterError):
+    """A lost response. Only read-only operations may be repeated."""
+
+
 # These are the objects used by SimpleAF on the K1 family. Moonraker omits
 # objects absent from other Klipper configurations.
 _OBJECTS = {
@@ -118,6 +126,10 @@ def _check_response(response: httpx.Response, device: str = "Moonraker"):
         raise PrinterError("Moonraker access denied. Check your API key and trusted clients.")
     if response.is_redirect:
         raise PrinterError(f"{device} redirected the request. Configure the final address.")
+    if device == "Moonraker" and response.status_code in (408, 502, 503, 504):
+        raise _Interrupted(f"Moonraker or its proxy returned HTTP {response.status_code}.")
+    if response.status_code == 413 and device == "Moonraker":
+        raise PrinterError("The file exceeds the upload limit on Moonraker or its proxy (HTTP 413).")
     raise PrinterError(f"{device} returned HTTP {response.status_code}. Check the device and its logs.")
 
 
@@ -141,13 +153,16 @@ async def _network(seconds: int, device="Moonraker", command=False):
     try:
         async with asyncio.timeout(seconds):
             yield
-    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, OSError):
-        hint = (
-            " Check the printer before trying again."
-            if command
-            else " Check the address and connection."
-        )
-        raise PrinterError(f"No reliable response from {device}.{hint}") from None
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, OSError) as exc:
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            message = f"Could not connect to {device}. Check the address, port and network."
+        elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+            message = f"The request to {device} timed out."
+        else:
+            message = f"The connection to {device} was interrupted."
+        if command:
+            message += " Check the printer before trying again."
+        raise _Interrupted(message) from None
 
 
 def _discovered_url(base: str, raw: str) -> str | None:
@@ -232,15 +247,22 @@ class Printer:
         self.url = self.config["url"]
         self.transport = transport
 
-    def _client(self, *, camera=False) -> httpx.AsyncClient:
+    def _client(self, *, camera=False, transfer=False) -> httpx.AsyncClient:
         # A fresh camera client prevents sharing cookies or a Moonraker API key
         # with a stream server, including a camera hosted on the same hostname.
         headers = {"Accept-Encoding": "identity"}
         if not camera and self.config.get("api_key"):
             headers["X-Api-Key"] = self.config["api_key"]
+        transport = self.transport
+        if transfer and transport is None:
+            # Don't reuse a socket closed by a printer after a long file transfer.
+            # HTTPX retries only failed connection establishment, never a sent POST.
+            transport = httpx.AsyncHTTPTransport(
+                trust_env=False, retries=1, limits=httpx.Limits(max_keepalive_connections=0)
+            )
         return httpx.AsyncClient(
             headers=headers,
-            transport=self.transport,
+            transport=transport,
             trust_env=False,
             follow_redirects=False,
             timeout=httpx.Timeout(8, connect=4),
@@ -266,6 +288,8 @@ class Printer:
                     raw.extend(chunk)
                     if len(raw) > 2 * 1024 * 1024:
                         raise PrinterError("Moonraker response exceeds the size limit.")
+        if command and not raw.strip():
+            raise _Interrupted("Moonraker returned an empty reply. Check the printer before trying again.")
         try:
             body = json.loads(raw)
         except (ValueError, RecursionError):
@@ -324,11 +348,11 @@ class Printer:
             "snapshot": False,
         }
 
-    async def _status(self, client, *, cameras=False) -> dict:
+    async def _status(self, client, *, cameras=False, for_print=False) -> dict:
         out = self._base_status()
         calls = [
             self._request(client, "/printer/objects/query", post=True, json={"objects": _OBJECTS}),
-            self._optional(client, "/server/job_queue/status"),
+            self._request(client, "/server/job_queue/status"),
         ]
         if cameras:
             calls.append(self._cameras(client))
@@ -336,6 +360,9 @@ class Printer:
         if cameras and isinstance(feeds[0], tuple):
             out["camera"] = out["snapshot"] = any(feeds[0])
         if isinstance(data, PrinterError):
+            if for_print and isinstance(data, _Interrupted):
+                await asyncio.sleep(0.4)
+                return await self._status(client)
             out["message"] = str(data)
             return out
         objects = _mapping(_mapping(data).get("status"))
@@ -369,14 +396,21 @@ class Printer:
             state = "busy"
             out["message"] = "Printer is still active. Wait for it to become idle."
 
+        idle = state in ("standby", "complete", "cancelled")
+        if for_print and idle and isinstance(queue, _Interrupted):
+            # Refresh both reads so an old idle state cannot authorize a start.
+            await asyncio.sleep(0.4)
+            return await self._status(client)
+        queue_error = str(queue) if isinstance(queue, PrinterError) else ""
         queue = _mapping(queue)
         waiting = queue.get("queued_jobs")
         queue_known = isinstance(waiting, list) and queue.get("queue_state") in ("paused", "ready")
         out["queue"] = len(waiting) if isinstance(waiting, list) else 0
-        idle = state in ("standby", "complete", "cancelled")
         if idle and not queue_known:
             state = "busy"
             out["message"] = "Print queue is busy or unavailable."
+            if queue_error:
+                out["message"] = f"Print queue unavailable. {queue_error}"
         elif idle and waiting:
             state = "busy"
             out["message"] = "Clear the Moonraker queue before starting another job."
@@ -417,9 +451,9 @@ class Printer:
                 break
         return out
 
-    async def status(self) -> dict:
+    async def status(self, *, for_print=False) -> dict:
         async with self._client() as client:
-            return await self._status(client, cameras=True)
+            return await self._status(client, cameras=not for_print, for_print=for_print)
 
     def _console_text(self, text, limit):
         if not isinstance(text, str):
@@ -465,7 +499,7 @@ class Printer:
     async def upload(self, path: Path, filename: str) -> dict:
         """Upload a local slice using a new unique name, never enqueue or start."""
         filename = _filename(filename)
-        async with self._exclusive(), self._client() as client:
+        async with self._exclusive(), self._client(transfer=True) as client:
             try:
                 size = path.stat().st_size
                 if not 0 < size <= _MAX_GCODE:
@@ -500,6 +534,16 @@ class Printer:
             return {"filename": filename, "size": size, "checksum": checksum}
 
     async def _verify(self, client, filename: str, checksum: str):
+        # Restart an interrupted GET and digest from byte zero, never the upload.
+        for attempt in range(2):
+            try:
+                return await self._verify_once(client, filename, checksum)
+            except PrinterError as exc:
+                if attempt or not isinstance(exc, _Interrupted):
+                    raise StartBlocked(f"G-code verification failed. {exc}") from None
+                await asyncio.sleep(0.4)
+
+    async def _verify_once(self, client, filename: str, checksum: str):
         # Moonraker's upload checksum covers the original upload, not any
         # subsequent preprocessing or external replacements. Verify again.
         remote = hashlib.sha256()
@@ -531,18 +575,29 @@ class Printer:
             **kwargs,
         )
         if result != "ok":
-            raise PrinterError("Command not confirmed. Check the printer before trying again.")
+            raise _Interrupted("Command not confirmed. Check the printer before trying again.")
 
     async def start(self, filename: str, checksum: str) -> dict:
         filename = _filename(filename)
         if not isinstance(checksum, str) or not re.fullmatch("[a-f0-9]{64}", checksum):
             raise PrinterError("Missing or invalid slice checksum.")
-        async with self._exclusive(), self._client() as client:
+        async with self._exclusive(), self._client(transfer=True) as client:
             await self._verify(client, filename, checksum)
-            state = await self._status(client)
+            state = await self._status(client, for_print=True)
             if not state["ready"]:
-                raise PrinterError(state["message"] or "Printer is not idle.")
-            await self._command(client, "/printer/print/start", json={"filename": filename})
+                reason = state["message"] or "Printer is not idle."
+                raise StartBlocked(f"Final printer check failed. {reason}")
+            try:
+                await self._command(client, "/printer/print/start", json={"filename": filename})
+            except _Interrupted:
+                # The command may already be running. Never submit it twice.
+                for delay in (0, 1):
+                    await asyncio.sleep(delay)
+                    current = await self._status(client)
+                    if current["filename"] == filename and current["state"] in ("printing", "paused"):
+                        break
+                else:
+                    raise
             return {"filename": filename, "started": True}
 
     async def control(self, action: str, params: dict | None = None) -> dict:

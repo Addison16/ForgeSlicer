@@ -1025,13 +1025,15 @@ function warningPanel(j) {
 }
 function jobContent(j) {
   const count = sliceWarnings(j).length
+  const transferState = lastTransfer(j)
+  const failed = j.history[0]?.detail && transferState === j.history[0].state
   return `${thumb(j)}<span class="grow">
   <strong class="truncate">${esc(j.title)}</strong>
   <small>${esc(machine(j.machine).name)} · ${esc(j.metrics?.effective?.filament || j.options.filament || 'PLA')}</small>
   <small>${date(j.created)}${j.kind === 'project' ? ' · 3MF' : j.metrics ? ' · ' + duration(j.metrics.time_seconds) : ''}</small>
   ${count ? `<small class="job-warnings">${i('triangle-alert', 14)} ${count} slice warning${count === 1 ? '' : 's'}</small>` : ''}
   ${j.state === 'slicing' ? progress(j.progress) : ''}</span>
-  <span class="pill ${esc(j.state)}">${esc(lastTransfer(j))}</span>${i('chevron-right', 16)}`
+  <span class="pill ${failed ? 'failed' : esc(j.state)}">${esc(transferState)}</span>${i('chevron-right', 16)}`
 }
 
 // Keep each job's button, scroll position and keyboard focus through background updates.
@@ -1103,6 +1105,24 @@ function jobPhase(j) {
 }
 function jobProgress(j) {
   return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${jobPhase(j)}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', j.kind === 'project'?'Cancel export':'Cancel slice', 'x', '', j.id)}</div>`
+}
+function transferHistory(j) {
+  if (!j.history.length) return ''
+  const rows = j.history.map((h) => {
+    let row = pairs([[date(h.at), h.name + ' · ' + h.state]])
+    if (h.detail) {
+      row += note(esc(h.detail), 'triangle-alert', 'warn')
+      if (h.filename) row += pairs([['Printer file', h.filename]])
+    }
+    if (h.usage) {
+      const hint = h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : ''
+      row += note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + hint)
+    } else if (db.spoolman && ['uploaded', 'started'].includes(h.state)) {
+      row += btn('usage', 'Record usage', 'cable', 'wide', h.request_id)
+    }
+    return row
+  })
+  return group('Transfer history', rows.join(''), 'history', true)
 }
 function review() {
   const j = find('jobs', routeId)
@@ -1182,7 +1202,7 @@ function review() {
   <div class="row equal gap">${needsSlice ? '' : retry}<a class="button" href="/api/jobs/${j.id}/download" download>${i('download')} G-code</a>${del}</div>
   ${btn('estimate','Plate cost & pricing','coins','wide gap',j.id)}
   <div id="spool-info"></div>
-  ${j.history.length ? group('Transfer history', j.history.map((h) => pairs([[date(h.at), h.name + ' · ' + h.state]]) + (h.usage ? note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + (h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : '')) : db.spoolman && ['uploaded', 'started'].includes(h.state) ? btn('usage', 'Record usage', 'cable', 'wide', h.request_id) : '')).join(''), 'history', true) : ''}
+  <div id="transfer-history">${transferHistory(j)}</div>
   ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
   <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
   </div></div><dialog id="slice-dialog" aria-label="Sliced print preview"></dialog>`
@@ -1301,17 +1321,52 @@ function transfer(start) {
   }
   answer = async (form) => {
     const fields = new FormData(form)
-    const result = await api('jobs/' + j.id + '/send', {
-      printer: p.id,
-      revision: p.revision,
-      start,
-      request_id: token,
-      bed_clear: fields.has('bed'),
-      profile_checked: fields.has('checked'),
-    })
+    const pending = document.createElement('div')
+    pending.setAttribute('role', 'status')
+    pending.innerHTML = spinner + (start ? ' Sending and checking G-code…' : ' Uploading G-code…')
+    form.replaceWith(pending)
+    const expected = start ? 'started' : 'uploaded'
+    const matches = (h) => h?.request_id === token && h.printer === p.id
+    let result
+    try {
+      result = await api('jobs/' + j.id + '/send', {
+        printer: p.id,
+        revision: p.revision,
+        start,
+        request_id: token,
+        bed_clear: fields.has('bed'),
+        profile_checked: fields.has('checked'),
+      })
+      if (!matches(result) || result.state !== expected) throw Error('Missing confirmation')
+    } catch (e) {
+      if (e.status === 401 || !db) throw e
+      // A phone or proxy can lose the reply while the server finishes the transfer.
+      // Read the original request's history, never repeat the send.
+      const jobs = await api('jobs', undefined, 'GET', AbortSignal.timeout?.(5000)).catch(() => null)
+      const saved = Array.isArray(jobs) && jobs.find((job) => job.id === j.id)
+      result = saved?.history?.find(matches)
+      if (result?.state !== expected) {
+        const detail = result?.detail || (e.status >= 400 && e.status < 500
+          ? e.message
+          : 'The server did not confirm this transfer. Check Live and transfer history before sending again.')
+        const current = db && find('jobs', j.id)
+        if (current && result && route === 'review' && routeId === j.id && $('#transfer-history')) {
+          pageCycle++
+          current.history = saved.history
+          $('#transfer-history').innerHTML = transferHistory(current)
+        }
+        if (!pending.isConnected) return toast(detail, true)
+        pending.innerHTML = note(esc(detail), 'triangle-alert', 'warn') +
+          btn('transfer-live', 'Check Live', 'radio', 'wide', p.id)
+        pending.scrollIntoView({ block: 'nearest' })
+        return
+      }
+    }
+    if (!db) return
     const newest = find('jobs', j.id)
     pageCycle++
     if (newest) newest.history = [result, ...newest.history.filter((h) => h.request_id !== token)]
+    if (!pending.isConnected) return
     close()
     choosePrinter(p.id)
     if (start) navTo('live')
@@ -1827,6 +1882,11 @@ const actions = {
     startDraft(find('models', j.model), j)
   },
   transfer: (v) => transfer(v === 'start'),
+  'transfer-live': (id) => {
+    close()
+    choosePrinter(id)
+    navTo('live')
+  },
   'slice-mode': sliceMode,
   'expand-slice': expandSlice,
   'layer-edge': (v) => loadLayer(v === 'last' ? Number($('#slider').max) - 1 : 0),

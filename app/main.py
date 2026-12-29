@@ -45,7 +45,7 @@ from . import (
     thumbnails,
     updates,
 )
-from .printer import Printer, validate_config
+from .printer import Printer, PrinterError, StartBlocked, validate_config
 from .store import DATA, JOBS, MODELS, PROFILES, ROOT, get, init, put, records, remove
 
 os.umask(0o077)
@@ -1332,8 +1332,11 @@ async def send(key: str, b: Send):
             if past["request_id"] == b.request_id:
                 raise ValueError("Already submitted. Check printer status before trying again.")
         client = Printer(config)
-        if b.start and not (await client.status())["ready"]:
-            raise ValueError("Printer is not ready. Check the Live tab.")
+        if b.start:
+            status = await client.status(for_print=True)
+            if not status["ready"]:
+                reason = status.get("message") or "Printer is not idle. Check Live."
+                raise ValueError(f"Printer check failed before upload. {reason}")
         filename = f"ForgeSlice-{key[:10]}-{secrets.token_hex(4)}.gcode"
         event = {
             "request_id": b.request_id,
@@ -1345,13 +1348,28 @@ async def send(key: str, b: Send):
         }
         job["history"].insert(0, event)
         put("jobs", job)
-        result = await client.upload(JOBS / key / "print.gcode", filename)
+        try:
+            result = await client.upload(JOBS / key / "print.gcode", filename)
+        except PrinterError as exc:
+            event["state"] = "upload unconfirmed"
+            event["detail"] = f"G-code upload not confirmed. {exc} ForgeSlice sent no start command."
+            put("jobs", job)
+            raise ValueError(event["detail"]) from None
         event["state"] = "uploaded"
         put("jobs", job)
         if b.start:
             event["state"] = "start unconfirmed"
             put("jobs", job)
-            await client.start(filename, result["checksum"])
+            try:
+                await client.start(filename, result["checksum"])
+            except PrinterError as exc:
+                if isinstance(exc, StartBlocked):
+                    event["state"] = "start blocked"
+                    event["detail"] = f"{exc} ForgeSlice sent no start command."
+                else:
+                    event["detail"] = f"Print start unconfirmed. {exc}"
+                put("jobs", job)
+                raise ValueError(event["detail"]) from None
             event["state"] = "started"
             put("jobs", job)
         return event

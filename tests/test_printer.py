@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from app.printer import Printer, PrinterError, validate_config
+from app.printer import Printer, PrinterError, StartBlocked, validate_config
 
 GCODE = b"; ForgeSlice test file\n"
 SHA = hashlib.sha256(GCODE).hexdigest()
@@ -290,6 +290,108 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1].url.path, "/printer/print/start")
         self.assertEqual(json.loads(self.calls[-1].content), {"filename": FILE})
 
+    async def test_readiness_retries_both_reads_and_skips_camera_discovery(self):
+        paths = []
+
+        async def interrupt(req):
+            paths.append(req.url.path)
+            if req.url.path == "/printer/objects/query" and paths.count(req.url.path) == 1:
+                raise httpx.ReadTimeout("test-key")
+            return await self.handle(req)
+
+        self.assertTrue((await self.build(interrupt).status(for_print=True))["ready"])
+        self.assertEqual(paths.count("/printer/objects/query"), 2)
+        self.assertEqual(paths.count("/server/job_queue/status"), 2)
+        self.assertNotIn("/server/webcams/list", paths)
+
+    async def test_queue_recovery_needs_a_fresh_idle_state(self):
+        paths = []
+
+        async def busy(req):
+            paths.append(req.url.path)
+            if req.url.path == "/server/job_queue/status" and paths.count(req.url.path) == 1:
+                return httpx.Response(504)
+            if req.url.path == "/printer/objects/query" and paths.count(req.url.path) == 2:
+                self.objects["print_stats"]["state"] = "printing"
+            return await self.handle(req)
+
+        with self.assertRaisesRegex(StartBlocked, "Final printer check"):
+            await self.build(busy).start(FILE, SHA)
+        self.assertEqual(paths.count("/server/job_queue/status"), 2)
+        self.assertNotIn("/printer/print/start", paths)
+
+    async def test_interrupted_download_restarts_verification_from_zero(self):
+        class Broken(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield GCODE[:6]
+                raise httpx.RemoteProtocolError("test-key")
+
+        async def drop(req):
+            if not self.calls:
+                self.calls.append(req)
+                return httpx.Response(200, stream=Broken())
+            return await self.handle(req)
+
+        for gcode in (GCODE, b"changed"):
+            self.calls.clear()
+            self.gcode = gcode
+            if gcode == GCODE:
+                await self.build(drop).start(FILE, SHA)
+            else:
+                with self.assertRaisesRegex(StartBlocked, "differs"):
+                    await self.build(drop).start(FILE, SHA)
+            paths = [r.url.path for r in self.calls]
+            self.assertEqual(paths.count(f"/server/files/gcodes/{FILE}"), 2)
+            self.assertEqual(paths.count("/printer/print/start"), int(gcode == GCODE))
+
+    async def test_start_without_a_reply_recognizes_only_the_matching_active_file(self):
+        async def missing(req):
+            if req.url.path == "/printer/print/start":
+                self.calls.append(req)
+                self.objects["print_stats"].update(state="paused", filename=FILE)
+                return httpx.Response(status)
+            return await self.handle(req)
+
+        for status in (200, 504):
+            self.calls.clear()
+            self.objects["print_stats"].update(state="standby", filename="")
+            self.assertTrue((await self.build(missing).start(FILE, SHA))["started"])
+            self.assertEqual(sum(r.url.path == "/printer/print/start" for r in self.calls), 1)
+
+    async def test_persistent_disconnects_are_bounded_and_keep_secrets_private(self):
+        def offline(req):
+            self.calls.append(req)
+            raise httpx.ReadTimeout("test-key http://k1.local:7125")
+
+        printer = self.build(offline)
+        with self.assertRaisesRegex(PrinterError, "timed out") as upload:
+            await printer.upload(self.path, FILE)
+        with self.assertRaisesRegex(StartBlocked, "verification") as verify:
+            await printer.start(FILE, SHA)
+        for exc in (upload.exception, verify.exception):
+            self.assertNotIn("test-key", str(exc))
+            self.assertNotIn("k1.local", str(exc))
+        self.assertEqual(
+            [r.url.path for r in self.calls],
+            ["/server/files/upload"] + [f"/server/files/gcodes/{FILE}"] * 2,
+        )
+
+    async def test_lost_start_reply_cannot_confirm_another_file_or_an_idle_printer(self):
+        async def missing(req):
+            if req.url.path == "/printer/print/start":
+                self.calls.append(req)
+                self.objects["print_stats"].update(after)
+                raise httpx.ReadError("test-key")
+            return await self.handle(req)
+
+        for after in (dict(filename="other.gcode", state="printing"), dict(filename=FILE, state="standby")):
+            self.calls.clear()
+            self.objects["print_stats"].update(state="standby", filename="")
+            with self.assertRaisesRegex(PrinterError, "Check the printer") as err:
+                await self.build(missing).start(FILE, SHA)
+            self.assertNotIsInstance(err.exception, StartBlocked)
+            self.assertEqual(sum(r.url.path == "/printer/print/start" for r in self.calls), 1)
+
     async def test_changed_remote_blocked(self):
         self.gcode = b"; Other file\n"
         with self.assertRaisesRegex(PrinterError, "differs"):
@@ -437,6 +539,32 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
 
 class TestSimulator(unittest.IsolatedAsyncioTestCase):
     """Use the independent ASGI simulator to exercise the full HTTP payloads."""
+
+    async def test_lost_start_confirmation_does_not_repeat_a_print(self):
+        from tools.simulator import make_app
+
+        app = make_app(camera=False)
+        sim = httpx.ASGITransport(app=app)
+        paths = []
+
+        async def lost_reply(request):
+            paths.append(request.url.path)
+            response = await sim.handle_async_request(request)
+            if request.url.path == "/printer/print/start":
+                await response.aclose()
+                raise httpx.RemoteProtocolError("Printer closed connection")
+            return response
+
+        device = Printer(BASE, transport=httpx.MockTransport(lost_reply))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / FILE
+            path.write_bytes(GCODE)
+            sent = await device.upload(path, FILE)
+            result = await device.start(FILE, sent["checksum"])
+        self.assertEqual(result, {"started": True, "filename": FILE})
+        self.assertEqual(app.state.machine.state, "printing")
+        self.assertEqual(paths.count("/server/files/upload"), 1)
+        self.assertEqual(paths.count("/printer/print/start"), 1)
 
     async def test_simulated_print_lifecycle(self):
         from tools.simulator import make_app

@@ -4,7 +4,11 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.13
+## New in ForgeSlice 0.6.14
+
+**Check what happened after a lost Moonraker reply.** ForgeSlice retries interrupted file and readiness checks once. If a print start reply goes missing, it checks which file is active without sending another start. Use **Check Live** or open the job’s **Transfer history** to see where the transfer stopped. [Troubleshoot a transfer](docs/printers.md#when-a-transfer-stops)
+
+## Slice previews and warnings
 
 **Inspect a sliced print in 3D.** Open a finished slice in **Jobs**. Drag to rotate, pinch to zoom and slide two fingers to pan, just like **Prepare**. Expand the preview for more room. Move the layer slider to see inside or choose **Single layer** to inspect one pass.
 
@@ -53,7 +57,7 @@ On a single-container install, tapping **Bambu Lab account** starts Orca and ope
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.13` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.14` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 
