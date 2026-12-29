@@ -209,6 +209,26 @@ class Session(unittest.IsolatedAsyncioTestCase):
                 await printer.control(action, params)
         self.assertEqual(len(self.sim.commands), 5)
 
+    async def test_guarded_monitor_pause_uses_current_job_and_fresh_report(self):
+        printer = await self.device()
+        before = await printer.status()
+
+        def guard(status):
+            return status["filename"] == before["filename"]
+
+        with self.assertRaises(PrinterError):
+            await printer.control("pause", pause_guard=lambda status: False)
+        link = bambu._link(self.config)
+        link.report_time -= 60
+        with self.assertRaises(PrinterError):
+            await printer.control("pause", pause_guard=guard)
+        self.assertFalse(self.sim.commands)
+        await self.sim.change(mc_percent=43)
+        await asyncio.sleep(0.1)
+        await printer.control("pause", pause_guard=guard)
+        self.assertEqual((await printer.status())["state"], "paused")
+        self.assertEqual([c["command"] for c in self.sim.commands], ["pause"])
+
     async def test_without_developer_mode(self):
         printer = await self.device(locked=True)
         status = await printer.status()

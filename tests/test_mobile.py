@@ -103,6 +103,7 @@ class Mobile(unittest.TestCase):
                     "test_featured",
                     "test_manyfold_library",
                     "test_console_live",
+                    "test_monitor_phone",
                     "test_live_fullscreen",
                 )
             )
@@ -1223,6 +1224,74 @@ class Mobile(unittest.TestCase):
         self.assertEqual(p.locator('[data-option="walls"]').input_value(), "5")
         p.click("#slice")
         p.wait_for_selector("#slider", timeout=45000)
+        self.assertFalse(self.errors)
+
+    def test_monitor_phone(self):
+        p = self.p
+        port = local_port()
+        sim = self.start(port, "/server/webcams/list", "tools.simulator", "--port", str(port))
+        self.act("pick-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "Shop K1")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector("#camera")
+        self.act("settings")
+        self.act("ai-monitor")
+        p.wait_for_selector("button:has-text('Continue with ChatGPT')")
+        # No outbound requests. Intercept a simulated approval and a one-shot prediction.
+        p.route(
+            "**/api/monitor/chatgpt/start",
+            lambda route: route.fulfill(
+                json={"url": "https://auth.openai.com/api/accounts/authorize?state=mock", "paste": True}
+            ),
+        )
+        p.route(
+            "**/api/monitor/chatgpt/finish",
+            lambda route: route.fulfill(
+                json={
+                    "welcome": True,
+                    "account": "sample",
+                    "accounts": [
+                        {"id": "sample", "label": "Test account", "connected": True, "saved": True}
+                    ],
+                }
+            ),
+        )
+        p.route(
+            "**/api/monitor/models",
+            lambda route: route.fulfill(json=[{"id": "printer-vl", "label": "Printer vision"}]),
+        )
+        p.route(
+            "**/api/monitor/printers/*/test",
+            lambda route: route.fulfill(json={"result": "No visible failure (98%)"}),
+        )
+        self.act("ai-connect")
+        p.fill("#ai-address", "127.0.0.1:1455/auth/callback?state=mock&code=example")
+        self.act("ai-welcome")
+        p.wait_for_selector("#ai-form select[name=model]")
+        self.assertEqual(p.input_value("#ai-form [name=model]"), "printer-vl")
+        p.click("#ai-test")
+        p.wait_for_selector('#ai-result:has-text("Test only")')
+        p.click('#ai-form [data-source="local"]')
+        p.fill("#ai-form [name=url]", sim)
+        p.click("#ai-list")
+        p.select_option("#ai-pick", "printer-vl")
+        self.assertEqual(p.input_value("#ai-form [name=model]"), "printer-vl")
+        self.assertEqual(p.input_value("#ai-form [name=mode]"), "warn")
+        p.select_option("#ai-form [name=mode]", "pause")
+        p.select_option("#ai-form [name=interval]", "120")
+        for width in (320, 390):
+            p.set_viewport_size({"width": width, "height": 700})
+            self.assertLessEqual(p.locator("#sheet").evaluate("e => e.scrollWidth - e.clientWidth"), 1)
+        p.click("#ai-form [type=submit]")
+        p.wait_for_selector("#sheet", state="hidden")
+        p.click('nav a[href="#live"]')
+        p.wait_for_selector('.ai-live:has-text("Ollama · Pause & warn")')
+        self.act("ai-monitor")
+        self.assertEqual(p.input_value("#ai-form [name=interval]"), "120")
+        p.click("#ai-off")
+        p.wait_for_selector("#sheet", state="hidden")
+        p.wait_for_selector('.ai-live:has-text("Off")')
         self.assertFalse(self.errors)
 
     def test_console_live(self):

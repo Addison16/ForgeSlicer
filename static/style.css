@@ -2574,3 +2574,19 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 @media (prefers-reduced-motion: reduce) {
   .transfer-card progress::-webkit-progress-value { transition: none }
 }
+
+/* Printer camera checks and workshop-wide alerts */
+.ai-tabs { background: var(--bg); padding: 4px; gap: 3px; margin: 16px 0; border-radius: 15px }
+.ai-tabs button { color: var(--sub); background: none; border: 0; font-size: 14px; min-height: 42px }
+.ai-tabs [aria-pressed="true"] { color: var(--orange); background: var(--soft); border-radius: 12px }
+#ai-form [hidden] { display: none }
+#ai-form p { font-size: 13px; margin-block: 12px }
+#ai-form .ai-login { background: white; color: #101114; margin: 0 0 8px; border-radius: 24px; font-size: 15px }
+#ai-form .link { min-height: 36px }
+#ai-policy { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px }
+#ai-form small, #ai-form #ai-choices:not(:empty), #ai-result:not(:empty) { margin-top: 10px }
+#ai-result { color: var(--sub); font-size: 14px }
+#ai-alerts { max-height: 21dvh; overflow: auto; max-width: var(--wide); margin: auto }
+#ai-alerts button { font-size: 13px; line-height: 1.45; padding: 10px var(--gap); background: #442b20 }
+.ai-live .note { margin: 10px }
+.ai-live small { margin-top: 4px }

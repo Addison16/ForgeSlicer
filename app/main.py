@@ -28,6 +28,7 @@ from . import (
     __version__,
     bambu,
     buglog,
+    chatgpt,
     connections,
     desktop_plugins,
     desktop_runtime,
@@ -45,6 +46,7 @@ from . import (
     studio,
     thumbnails,
     updates,
+    vision,
 )
 from .printer import Printer, PrinterError, StartBlocked, validate_config
 from .store import DATA, JOBS, MODELS, PROFILES, ROOT, get, init, put, records, remove
@@ -73,8 +75,9 @@ def item(kind, key):
 
 def public_printer(p):
     return {
-        **{k: v for k, v in p.items() if k not in ("api_key", "fingerprint", "camera_fingerprint")},
+        **{k: v for k, v in p.items() if k not in ("api_key", "fingerprint", "camera_fingerprint", "vision_secret")},
         "has_key": bool(p.get("api_key")),
+        "has_model_key": bool(p.get("vision_secret")),
     }
 
 
@@ -225,7 +228,8 @@ async def lifespan(app):
         if session["expires"] < time.time():
             remove("sessions", session["id"])
     task = asyncio.create_task(worker_loop())
-    alerts = asyncio.create_task(monitor.run())
+    app.state.monitor_changes = asyncio.Event()
+    alerts = asyncio.create_task(monitor.run(app.state.monitor_changes))
     update_task = asyncio.create_task(updates.daily())
     app.state.library = manyfold.Library()
     refresh_library = asyncio.create_task(app.state.library.schedule())
@@ -338,7 +342,7 @@ async def guard(request: Request, call_next):
         if stage:
             buglog.record(stage, status=response.status_code, reason="Rejected")
     response.headers["Cache-Control"] = (
-        "no-store" if path.startswith(("/api/", "/_monitor/")) else "no-cache"
+        "no-store" if path.startswith(("/api/", "/_monitor/", "/auth/callback")) else "no-cache"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -379,6 +383,8 @@ async def validation_error(request: Request, exc):
     # FastAPI normally echoes rejected input, including malformed credentials.
     if request.url.path in ("/api/login", "/api/password"):
         return fail(422, "Check the password fields and try again.")
+    if request.url.path.startswith("/api/monitor/"):
+        return fail(422, "Check your monitor settings and try again.")
     if request.url.path.startswith("/api/printers/bambu"):
         return fail(422, "Check the printer name, address and access code.")
     return await request_validation_exception_handler(request, exc)
@@ -493,7 +499,8 @@ def state():
         "addons": extensions.available(),
         "catalog": extensions.CATALOG,
         "spoolman": spools.enabled(),
-        "monitor": monitor.settings(),
+        "monitor": dict(monitor.settings(), accounts=chatgpt.accounts(),
+                        saved_hook=bool(get("monitor", "discord"))),
     }
 
 
@@ -1221,8 +1228,11 @@ async def add_printer(b: Config):
         p = validate_config(p)
         if old.get("print_code") and old["machine"] == p["machine"] and old["url"] == p["url"]:
             p["print_code"] = old["print_code"]
+        monitor.keep_settings(old, p)
         p["revision"] = secrets.token_hex(8)
-        return public_printer(put("printers", p))
+        result = public_printer(put("printers", p))
+        app.state.monitor_changes.set()
+        return result
 
 
 class BambuSearch(Input):
@@ -1310,8 +1320,11 @@ async def save_bambu(b: BambuConfig):
         except ValueError:
             await bambu.disconnect(p)
             raise
+        monitor.keep_settings(old, p)
         p["revision"] = secrets.token_hex(8)
-        return public_printer(put("printers", p))
+        result = public_printer(put("printers", p))
+        app.state.monitor_changes.set()
+        return result
 
 
 class PrintCode(Input):
@@ -1338,9 +1351,119 @@ async def delete_printer(key: str):
     async with locks["p" + key]:
         old = get("printers", key) or {}
         remove("printers", key)
+        app.state.monitor_changes.set()
         if bambu.is_bambu(old):
             await bambu.disconnect(old)
     return {"ok": True}
+
+
+class MonitorChange(Input):
+    revision: str
+    version: str = ""
+    options: vision.Options
+
+
+def monitor_printer(key, b):
+    row = item("printers", key)
+    if b.revision != row["revision"] or b.version != row.get("vision_version", ""):
+        raise HTTPException(409, "Printer or monitor settings changed. Refresh and reopen the monitor.")
+    return row
+
+
+def update_monitor(row, options):
+    row.update(vision=options.model_dump(), vision_version=secrets.token_hex(8))
+    put("printers", row)
+    app.state.monitor_changes.set()
+
+
+@app.put("/api/monitor/printers/{key}")
+async def save_monitor(key: str, b: MonitorChange):
+    async with locks["p" + key]:
+        row = monitor_printer(key, b)
+        if b.options.mode == "off":
+            settings = vision.Options.model_validate(row.get("vision", {})).model_copy(update={"mode": "off"})
+        else:
+            settings = vision.with_key(vision.validate(b.options, monitor.settings()["obico"]), row)
+            if settings.key:
+                row["vision_secret"] = chatgpt.seal(settings.key)
+            else:
+                row.pop("vision_secret", None)
+        if settings.mode == "pause" and not bambu.is_bambu(row):
+            for other in records("printers"):
+                if (other["id"] != key and other.get("vision", {}).get("mode") == "pause"
+                        and row["url"].removesuffix(":7125") == other["url"].removesuffix(":7125")):
+                    raise ValueError("Automatic pause is already enabled for another connection to this printer.")
+        update_monitor(row, settings)
+        return public_printer(row)
+
+
+@app.post("/api/monitor/printers/{key}/test")
+async def test_monitor(key: str, b: MonitorChange):
+    row = monitor_printer(key, b)
+    if locks["test-camera"].locked():
+        raise HTTPException(409, "Another camera test is running.")
+    async with locks["test-camera"]:
+        return await monitor.test_frame(row, b.options)
+
+
+class ModelSearch(vision.Server):
+    printer: str = ""
+
+
+@app.post("/api/monitor/models")
+async def vision_models(b: ModelSearch):
+    if b.source == "obico":
+        return []
+    return await vision.models(vision.with_key(b, item("printers", b.printer)) if b.printer else b)
+
+
+@app.get("/api/monitor/alerts")
+async def print_alerts():
+    return monitor.alerts()
+
+
+class PlanAccount(Input):
+    account: str = Field("", max_length=64)
+
+
+class PlanReturn(Input):
+    address: str = Field(min_length=1, max_length=8192)
+
+
+@app.post("/api/monitor/chatgpt/start")
+async def plan_start(request: Request, b: PlanAccount):
+    origin = request.headers.get("origin") or str(request.base_url).rstrip("/")
+    return chatgpt.begin(session_id(request), origin, b.account)
+
+
+@app.post("/api/monitor/chatgpt/finish")
+async def plan_finish(request: Request, b: PlanReturn):
+    return await chatgpt.finish(session_id(request), b.address, lambda: require_session(request))
+
+
+@app.post("/api/monitor/chatgpt/disconnect")
+async def plan_disconnect(b: PlanAccount):
+    if not b.account:
+        raise ValueError("Choose a connected account.")
+    revoked = await chatgpt.disconnect(b.account)
+    for p in records("printers"):
+        if p.get("vision", {}).get("account") == b.account:
+            async with locks["p" + p["id"]]:
+                row = get("printers", p["id"])
+                if row and row.get("vision", {}).get("account") == b.account:
+                    old = vision.Options.model_validate(row["vision"])
+                    update_monitor(row, old.model_copy(update={"mode": "off"}))
+    return {"revoked": revoked, "accounts": chatgpt.accounts()}
+
+
+class AlertChannel(Input):
+    action: Literal["save", "test", "clear"]
+    webhook: str = Field("", max_length=512)
+
+
+@app.post("/api/monitor/discord")
+async def discord_channel(b: AlertChannel):
+    return await monitor.discord_channel(b.action, b.webhook)
 
 
 @app.get("/api/printers/{key}/status")
@@ -1547,6 +1670,7 @@ async def record_usage(key: str, b: Usage):
         return updated
 
 
+@app.get("/auth/callback")
 @app.get("/")
 def home():
     return FileResponse(ROOT / "static/index.html")

@@ -747,7 +747,7 @@ class Printer:
                         raise
             return {"filename": filename, "started": True}
 
-    async def control(self, action: str, params: dict | None = None) -> dict:
+    async def control(self, action: str, params: dict | None = None, *, pause_guard=None) -> dict:
         params = {} if params is None else params
         if not isinstance(params, dict) or action not in (
             "pause",
@@ -773,6 +773,8 @@ class Printer:
                 state = await self._status(client)
                 if not state["online"]:
                     raise PrinterError(state["message"] or "Printer offline.")
+                if pause_guard is not None and (action != "pause" or not pause_guard(state)):
+                    raise PrinterError("Print or monitor changed. Pause skipped.")
                 if action == "light":
                     if state["light"] is None:
                         raise PrinterError("This printer does not expose a light pin.")

@@ -265,6 +265,7 @@ class _Link:
         self.key = key
         _, self.host, self.serial, self.code, self.fingerprint = key
         self.report = {}
+        self.report_time = 0.0
         self.replies = {}
         self.error = None
         self.writer = None
@@ -358,6 +359,7 @@ class _Link:
             part = _mapping(_mapping(data).get(section))
             if part.get("command") == "push_status":
                 self.report = _merge(self.report, part)
+                self.report_time = time.monotonic()
                 if "gcode_state" in self.report:
                     self.error = None
             elif "result" in part and str(part.get("sequence_id")) in self.replies:
@@ -574,7 +576,7 @@ class BambuPrinter(Printer):
     async def start(self, filename, checksum):
         raise PrinterError("Send Bambu prints from Orca desktop.")
 
-    async def control(self, action: str, params: dict | None = None) -> dict:
+    async def control(self, action: str, params: dict | None = None, *, pause_guard=None) -> dict:
         params = {} if params is None else params
         if not isinstance(params, dict) or action not in ("pause", "resume", "cancel", "light", "speed"):
             raise PrinterError("This control isn't available on Bambu printers.")
@@ -586,6 +588,12 @@ class BambuPrinter(Printer):
         link = _link(self.config)
         async with self._exclusive():
             data = await link.snapshot()
+            if pause_guard is not None:
+                # snapshot() reuses the shared MQTT report. Never act on a stalled feed.
+                current = await self.status()
+                if (action != "pause" or time.monotonic() - link.report_time > 20
+                        or not pause_guard(current)):
+                    raise PrinterError("Print or monitor changed. Pause skipped.")
             if action == "light":
                 if not _lights(data):
                     raise PrinterError("This printer does not report a chamber light.")
