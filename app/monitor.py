@@ -1,34 +1,30 @@
-"""Optional read-only print watcher. No printer commands or automatic retries."""
+"""Server-side print watcher. Only an explicit per-printer policy can request a pause."""
 
 from __future__ import annotations
 
 import asyncio
-import ipaddress
+import hashlib
 import json
 import logging
 import os
 import re
 import secrets
-import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx
 from fastapi import APIRouter
 from fastapi.responses import Response
 
-from . import bambu, store
+from . import bambu, chatgpt, store, vision
 from .printer import Printer
+from .vision import _base, _private_address
 
 router = APIRouter()
 _INTERVAL = 10
 _FRAME_ROUTE = "/_monitor/"
 _frames: dict[str, tuple[float, bytes]] = {}
 _WEBHOOK = re.compile(r"https://discord\.com/api(?:/v10)?/webhooks/[0-9]{5,24}/[A-Za-z0-9_.-]{16,256}")
-_NETWORKS = tuple(
-    ipaddress.ip_network(block)
-    for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7")
-)
 _LABELS = {
     "printing": "Print started",
     "paused": "Print paused",
@@ -37,6 +33,8 @@ _LABELS = {
     "error": "Printer error",
     "shutdown": "Printer shutdown",
     "alert": "Possible print failure. Check the live camera and printer.",
+    "test": "Test alert from AI print monitoring.",
+    "unavailable": "Camera checks unavailable. Open Live and inspect the printer.",
 }
 
 
@@ -46,7 +44,15 @@ class _PrivateLogs(logging.Filter):
     def filter(self, record):
         text = record.getMessage()
         return not any(
-            marker in text for marker in (_FRAME_ROUTE, "%2F_monitor%2F", "/webhooks/", "Bearer ")
+            marker in text
+            for marker in (
+                _FRAME_ROUTE,
+                "%2F_monitor%2F",
+                "/webhooks/",
+                "Bearer ",
+                "/auth/callback",
+                "code_verifier",
+            )
         )
 
 
@@ -57,48 +63,6 @@ class _Services:
     frames: str
     token: str
     issues: tuple[str, ...]
-
-
-def _local(ip: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip)
-        return any(addr in network for network in _NETWORKS)
-    except ValueError:
-        return False
-
-
-def _base(value: str) -> str:
-    """Allow a private host or Docker service label. No proxy, path or credentials."""
-    try:
-        url = httpx.URL(value)
-        label = re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,62}", url.host)
-        if (
-            url.scheme == "http"
-            and not url.userinfo
-            and not url.fragment
-            and not url.query
-            and url.path == "/"
-            and url.port
-            and 0 < url.port < 65536
-            and (label or _local(url.host))
-        ):
-            return str(url).rstrip("/")
-    except (httpx.InvalidURL, ValueError):
-        pass
-    return ""
-
-
-async def _private_address(value: str) -> str:
-    # Pin container names to private IPs for both outbound inference and the
-    # callback. Public DNS results and link-local metadata services are refused.
-    url = httpx.URL(value)
-    if _local(url.host):
-        return value
-    addresses = await asyncio.get_running_loop().getaddrinfo(url.host, url.port, type=socket.SOCK_STREAM)
-    ips = [item[4][0] for item in addresses]
-    if not ips or not all(_local(ip) for ip in ips):
-        raise ValueError("Expected a private address")
-    return str(url.copy_with(host=sorted(ips, key=lambda ip: ":" in ip)[0]))
 
 
 def _services() -> _Services:
@@ -140,9 +104,23 @@ class _Watch:
     message: str = ""
     delivery_error: str = ""
 
+    version: str = ""
+    previous: dict | None = None
+    candidate: str = ""
+    digest: bytes = b""
+    next_check: float = 0
+    incident: str = ""
+    blocked: str = ""
+    unavailable: bool = False
+
+    def interrupt(self):
+        self.candidate, self.high_since, self.streak = "", None, 0
+
     def clear(self):
         self.score = self.checked_at = self.last_sample = self.high_since = None
-        self.streak = 0
+        self.interrupt()
+        self.next_check, self.digest, self.incident = 0, b"", ""
+        self.unavailable = False
         self.alert = self.warned = False
         self.message = ""
 
@@ -181,7 +159,9 @@ def latest(printer_id: str) -> dict:
     watch = _watches.get(printer_id) or _Watch()
     return {
         "alert": watch.alert,
-        "message": watch.message,
+        "incident": watch.incident,
+        "unavailable": watch.unavailable or bool(watch.blocked),
+        "message": watch.blocked or watch.message,
         "score": round(watch.score, 3) if watch.score is not None else None,
         "checked_at": watch.checked_at,
         "delivery_error": watch.delivery_error,
@@ -205,8 +185,9 @@ async def _notify(config: _Services, printer_name: str, event: str, watch: _Watc
     # Markdown, URLs and mention syntax in addition to disabling all mentions.
     label = re.sub(r"[^\w -]", " ", printer_name, flags=re.UNICODE).replace("_", " ")
     label = " ".join(label.split())[:60] or "Printer"
+    detail = watch.incident if event == "alert" and watch.incident else _LABELS[event]
     payload = {
-        "content": f"**ForgeSlice** · {label} · {_LABELS[event]}",
+        "content": f"**ForgeSlice** · {label} · {detail}",
         "allowed_mentions": {"parse": []},
         "flags": 4,
     }
@@ -248,12 +229,17 @@ def _score(data: bytes) -> float:
     return total
 
 
-async def _predict(config: _Services, printer: Printer, transport=None) -> float:
+async def _predict(config: _Services, printer: Printer, transport=None, *, watch=None) -> float:
     async with asyncio.timeout(18):
         ml, frames = await asyncio.gather(_private_address(config.ml), _private_address(config.frames))
         snapshot = await printer.camera(snapshot=True)
         if snapshot.media_type != "image/jpeg" or not snapshot.body.startswith(b"\xff\xd8"):
             raise ValueError("No JPEG snapshot")
+        if watch is not None:
+            digest = hashlib.sha256(snapshot.body).digest()
+            if watch.digest == digest:
+                raise ValueError("Repeated frame")
+            watch.digest = digest
         ticket = secrets.token_urlsafe(32)
         headers = {"X-Deadline": str(int(time.time()) + 10)}
         if config.token:
@@ -278,18 +264,196 @@ async def _predict(config: _Services, printer: Printer, transport=None) -> float
             _frames.pop(ticket, None)
 
 
+def options(row, config):
+    if "vision" in row:
+        return vision.Options.model_validate(row["vision"])
+    return vision.Options(source="obico", mode="warn") if config.ml else vision.Options()
+
+
+def keep_settings(old, row):
+    if "vision" in old:
+        # A new camera or printer must never inherit consent to share images or pause.
+        if all(
+            old.get(k) == row.get(k) for k in ("machine", "url", "serial", "camera_url", "snapshot_url")
+        ):
+            row.update(vision=old["vision"], vision_version=old["vision_version"])
+            if old.get("vision_secret"):
+                row["vision_secret"] = old["vision_secret"]
+        else:
+            row.update(vision=vision.Options().model_dump(), vision_version=secrets.token_hex(8))
+
+
+def _current(row):
+    actual = store.get("printers", row["id"])
+    if not actual or any(actual.get(k) != row.get(k) for k in ("revision", "vision_version")):
+        return False
+    if row.get("vision", {}).get("source") == "chatgpt":
+        chatgpt.require(row["vision"]["account"])
+    return True
+
+
+def _changed(before, now):
+    if before is None:
+        return False
+    return before["filename"] != now["filename"] or any(
+        before.get(k) is not None and now.get(k) is not None and now[k] < before[k]
+        for k in ("progress", "elapsed", "layer")
+    )
+
+
+async def _pause(printer, row, before, started):
+    if before.get("controls") is False:
+        return "Controls locked. Pause manually."
+    if not before.get("filename"):
+        return "Print unidentified. Pause manually."
+
+    def guard(current):
+        return (
+            current["state"] == "printing"
+            and current.get("controls", True)
+            and not _changed(before, current)
+            and time.monotonic() - started <= 60
+            and _current(row)
+        )
+
+    try:
+        async with asyncio.timeout(22):
+            await printer.control("pause", pause_guard=guard)
+            after = await printer.status()
+            if after["state"] == "paused" and before["filename"] == after["filename"]:
+                return "Print paused. Inspect before resuming."
+    except Exception:
+        # A timeout may follow a successful command. Never send a second one.
+        pass
+    return "Pause unconfirmed. Check the printer now."
+
+
+def failure_hook():
+    config = _services()
+    if config.discord:
+        return config.discord
+    row = store.get("monitor", "discord")
+    return chatgpt.unseal(row["secret"]) if row else ""
+
+
+async def discord_channel(action, webhook):
+    config = _services()
+    if config.discord and (action != "test" or webhook):
+        raise ValueError("The server manages this Discord channel.")
+    if action == "clear":
+        store.remove("monitor", "discord")
+        return {"saved": False}
+    hook = webhook or failure_hook()
+    if not hook or not _WEBHOOK.fullmatch(hook):
+        raise ValueError("Use the complete HTTPS webhook from discord.com.")
+    if action == "test":
+        watch = _Watch()
+        await _notify(replace(config, discord=hook), "Camera", "test", watch)
+        if watch.delivery_error:
+            raise ValueError(watch.delivery_error)
+        return {"sent": True}
+    store.put("monitor", {"id": "discord", "secret": chatgpt.seal(hook)})
+    return {"saved": True}
+
+
+async def _warning(config, row, event, watch, transport):
+    if not config.discord:
+        try:
+            config = replace(config, discord=failure_hook())
+        except Exception:
+            watch.delivery_error = "Check your saved Discord webhook."
+            return
+    await _notify(config, row["name"], event, watch, transport)
+
+
+async def _check(config, row, watch, settings, printer, status, transport):
+    now = time.monotonic()
+    obico = settings.source == "obico"
+    if watch.blocked or now < watch.next_check:
+        return
+    if not obico:
+        watch.next_check = now + settings.interval
+    try:
+        if obico:
+            if not config.ml:
+                raise vision.Problem("Check the Obico settings on the server.")
+            value = await _predict(
+                config, printer, transport, watch=watch if settings.mode == "pause" else None
+            )
+            confirmed = watch.sample(value)
+            description = "Possible print failure"
+        else:
+            if not _current(row):
+                return
+            finding, confidence, digest = await vision.check(
+                vision.with_key(settings, row),
+                printer,
+                transport,
+                current=lambda: _current(row),
+                previous=watch.digest,
+            )
+            if not _current(row):
+                return
+            if digest == watch.digest:
+                raise vision.Problem("Camera image repeated. Check that the feed is live.")
+            watch.digest = digest
+            watch.checked_at = time.time()
+            description = f"{vision.LABELS[finding]} ({confidence}%)"
+            suspect = finding not in ("clear", "uncertain") and confidence >= settings.threshold
+            confirmed = (
+                suspect
+                and watch.candidate == finding
+                and watch.last_sample is not None
+                and now - watch.last_sample <= settings.interval + 65
+                and not watch.warned
+            )
+            watch.candidate = finding if suspect else ""
+            watch.last_sample = now
+            watch.message = description
+            if suspect and not confirmed and not watch.warned:
+                watch.message += " · Checking again before acting."
+            if confirmed:
+                watch.alert = watch.warned = True
+            elif finding == "clear":
+                watch.alert = False
+        watch.unavailable = False
+    except Exception as exc:
+        watch.interrupt()
+        watch.message = (
+            str(exc)
+            if isinstance(exc, vision.Problem)
+            else ("Camera check unavailable. Check the feed and detector.")
+        )
+        watch.blocked = str(exc) if isinstance(exc, vision.Blocked) else ""
+        if not watch.unavailable and "vision" in row:
+            watch.unavailable = True
+            await _warning(config, row, "unavailable", watch, transport)
+        return
+    if not confirmed:
+        return
+    if "vision" in row and not _current(row):
+        return
+    action = "Check the printer now."
+    if settings.mode == "pause":
+        action = await _pause(printer, row, status, now)
+    watch.incident = description + ". " + action
+    watch.message = watch.incident
+    await _warning(config, row, "alert", watch, transport)
+
+
 async def _poll(config: _Services, row: dict, watch: _Watch, *, transport=None):
+    settings = options(row, config)
     printer = bambu.client(row, Printer)
     status = await printer.status()
     state, filename = status["state"], status["filename"]
     if state in ("offline", "busy", "startup"):
-        if state == "offline":
-            watch.message = "Monitoring unavailable while printer is offline."
+        watch.interrupt()
+        watch.message = "Monitoring unavailable until the printer reports its state."
         return
-    if not config.ml:
-        watch.message = ""
     new_job = state == "printing" and (
-        watch.stage not in ("printing", "paused") or watch.filename != filename
+        watch.stage not in ("printing", "paused")
+        or watch.filename != filename
+        or _changed(watch.previous, status)
     )
     event = None
     # Take a baseline on startup and edits. Avoid re-announcing a previous
@@ -307,26 +471,53 @@ async def _poll(config: _Services, row: dict, watch: _Watch, *, transport=None):
             event = state
     if new_job or state not in ("printing", "paused"):
         watch.clear()
-    watch.stage, watch.filename = state, filename
-    if event:
+    if state == "printing" and watch.stage == "paused" and watch.incident:
+        watch.incident = (
+            "Print resumed. Inspect the previous warning. Automatic pause will not repeat for this job."
+        )
+        watch.message = watch.incident
+    watch.stage, watch.filename, watch.previous = state, filename, status
+    if event and config.discord and not (state == "paused" and watch.incident):
         await _notify(config, row["name"], event, watch, transport)
-    if config.ml and state == "paused" and not watch.alert:
-        watch.message = "Camera checks paused with print."
-    if config.ml and state == "printing":
+    if settings.mode == "off":
+        watch.message = ""
+    elif state == "paused":
+        watch.interrupt()
+        watch.message = watch.incident or "Camera checks paused with print."
+    elif state == "printing":
+        await _check(config, row, watch, settings, printer, status, transport)
+
+
+async def test_frame(row, settings):
+    config = _services()
+    checked = vision.with_key(vision.validate(settings, config.ml), row)
+    printer = bambu.client(row, Printer)
+    if checked.source == "obico":
         try:
-            value = await _predict(config, printer, transport)
-        except (ValueError, httpx.HTTPError, OSError, TimeoutError, RecursionError):
-            watch.streak, watch.high_since = 0, None
-            watch.message = "Camera check unavailable. Check the feed and local Obico connection."
-            return
-        if watch.sample(value):
-            await _notify(config, row["name"], "alert", watch, transport)
+            score = await _predict(config, printer)
+        except Exception:
+            raise vision.Problem("Check the printer camera and Obico connection.") from None
+        return {"result": f"Obico score {score:.2f}"}
+    finding, confidence, _ = await vision.check(checked, printer)
+    return {"result": f"{vision.LABELS[finding]} ({confidence}%)"}
 
 
-async def run():
+def alerts():
+    return [
+        {
+            "id": key,
+            "message": (watch.incident if watch.alert else "") or watch.blocked or watch.message,
+            "error": watch.delivery_error,
+        }
+        for key, watch in _watches.items()
+        if watch.alert or watch.unavailable or watch.blocked
+    ]
+
+
+async def run(changes=None):
     """Start only enabled monitors. One task per printer, no overlapping polls."""
     config = _services()
-    if not (config.discord or config.ml):
+    if changes is None and not (config.discord or config.ml):
         return
     guard = _PrivateLogs()
     logs = [
@@ -344,17 +535,28 @@ async def run():
                 await _poll(config, row, watch)
         except Exception:
             # Never log external errors containing webhook URLs or camera data.
+            watch.interrupt()
             watch.message = "Monitoring check failed. Verify the local printer settings."
 
     try:
         while True:
             try:
-                rows = {p["id"]: p for p in await asyncio.to_thread(store.records, "printers")}
+                if changes:
+                    changes.clear()
+                rows = {
+                    p["id"]: p
+                    for p in await asyncio.to_thread(store.records, "printers")
+                    if config.discord or options(p, config).mode != "off"
+                }
             except Exception:
                 await asyncio.sleep(_INTERVAL)
                 continue
             for key in list(_watches):
-                if key not in rows or rows[key].get("revision") != _watches[key].revision:
+                if (
+                    key not in rows
+                    or rows[key].get("revision") != _watches[key].revision
+                    or rows[key].get("vision_version", "") != _watches[key].version
+                ):
                     task = tasks.pop(key, None)
                     if task:
                         task.cancel()
@@ -362,9 +564,17 @@ async def run():
                     _watches.pop(key, None)
             for key, row in rows.items():
                 if key not in tasks or tasks[key].done():
-                    watch = _watches.setdefault(key, _Watch(row.get("revision")))
+                    watch = _watches.setdefault(
+                        key, _Watch(row.get("revision"), version=row.get("vision_version", ""))
+                    )
                     tasks[key] = asyncio.create_task(once(row, watch))
-            await asyncio.sleep(_INTERVAL)
+            if changes is None:
+                await asyncio.sleep(_INTERVAL)
+            else:
+                try:
+                    await asyncio.wait_for(changes.wait(), _INTERVAL if rows else None)
+                except TimeoutError:
+                    pass
     finally:
         for task in tasks.values():
             task.cancel()

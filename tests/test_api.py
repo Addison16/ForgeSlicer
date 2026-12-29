@@ -1441,6 +1441,102 @@ class Api(unittest.TestCase):
         self.assertEqual(self.ok(c.get(route, params=params))["entries"], [])
         self.device.control.assert_not_awaited()
 
+    def test_monitor_privacy_edits_and_connection_scope(self):
+        from app import monitor, vision
+        from tests.test_monitor import HOOK
+
+        self.enterContext(
+            patch.dict(os.environ, DISCORD_WEBHOOK_URL="", OBICO_ML_URL="", OBICO_FRAME_BASE="")
+        )
+        self.enterContext(patch.object(monitor, "Printer", return_value=self.device))
+        self.device.status.return_value = dict(state="standby", filename="")
+        client = self.connected()
+        printer = self.printer(client, url="http://192.168.1.4")
+        path = "/api/monitor/printers/" + printer["id"]
+        settings = dict(
+            mode="pause",
+            source="ollama",
+            url="192.168.1.2:11434",
+            model="test-vl",
+            key="secret-local-model-key",
+        )
+        change = dict(revision=printer["revision"], options=settings)
+        self.assertEqual(self.client().put(path, json=change).status_code, 401)
+        self.assertEqual(
+            client.put(path, json=change, headers={"origin": "https://wrong.test"}).status_code, 403
+        )
+        self.assertEqual(client.put(path, json=dict(change, revision="old")).status_code, 409)
+        for bad in (
+            dict(source="chatgpt"),
+            dict(url="http://public.test:11434"),
+            dict(model="vl:cloud"),
+            dict(threshold=1),
+            dict(mode="resume"),
+            dict(interval=0),
+            dict(key="bad secret"),
+        ):
+            response = client.put(path, json=dict(change, options={**settings, **bad}))
+            self.assertIn(response.status_code, (400, 422))
+            self.assertNotIn(settings["key"], response.text)
+        with patch.object(vision, "check", AsyncMock(return_value=("blob", 98, b"1"))):
+            self.assertIn("98%", self.ok(client.post(path + "/test", json=change))["result"])
+        self.device.control.assert_not_awaited()
+        self.assertNotIn("vision", store.get("printers", printer["id"]))
+        saved = self.ok(client.put(path, json=change))
+        self.assertTrue(saved["has_model_key"])
+        self.assertNotIn("vision_secret", saved)
+        self.assertNotIn(settings["key"], json.dumps(store.get("printers", printer["id"])))
+        self.assertEqual(saved["vision"]["mode"], "pause")
+        self.assertEqual(client.put(path, json=change).status_code, 409)
+        self.assertEqual(saved["revision"], printer["revision"])
+        other = self.printer(client, url="http://192.168.1.4:7125")
+        self.assertEqual(
+            client.put(
+                "/api/monitor/printers/" + other["id"], json=dict(change, revision=other["revision"])
+            ).status_code,
+            400,
+        )
+        with patch.object(vision, "models", AsyncMock(return_value=[])) as listing:
+            catalog = dict(source="ollama", printer=printer["id"], url=settings["url"])
+            self.ok(client.post("/api/monitor/models", json=catalog))
+            self.assertEqual(listing.await_args.args[0].key, settings["key"])
+            self.ok(client.post("/api/monitor/models", json=dict(catalog, url="192.168.1.5:11434")))
+            self.assertIsNone(listing.await_args.args[0].key)
+        hook = "/api/monitor/discord"
+        self.assertTrue(self.ok(client.post(hook, json=dict(action="save", webhook=HOOK)))["saved"])
+        self.assertEqual(monitor.failure_hook(), HOOK)
+        for response in (
+            client.get("/api/state"),
+            client.get("/api/system/logs"),
+            client.get("/api/monitor/alerts"),
+            client.post(hook, json=dict(action="unknown", webhook=HOOK)),
+        ):
+            self.assertNotIn(HOOK, response.text)
+            self.assertNotIn(settings["key"], response.text)
+        self.ok(client.post(hook, json=dict(action="clear")))
+        self.assertFalse(monitor.failure_hook())
+        edited = self.printer(client, id=printer["id"], name="Different name", url=printer["url"])
+        self.assertEqual(edited["vision"], saved["vision"])
+        moved = self.printer(
+            client, id=printer["id"], url=printer["url"], snapshot_url="http://192.168.1.6/frame.jpeg"
+        )
+        self.assertEqual(moved["vision"]["mode"], "off")
+        self.assertFalse(moved["has_model_key"])
+
+    def test_chatgpt_login_bound_to_workshop(self):
+        client = self.connected()
+        endpoint = "/api/monitor/chatgpt/"
+        self.assertEqual(self.client().post(endpoint + "start", json={}).status_code, 401)
+        self.assertEqual(client.get("/auth/callback").headers["cache-control"], "no-store")
+        self.assertIn("auth.openai.com", self.ok(client.post(endpoint + "start", json={}))["url"])
+        response = client.post(
+            endpoint + "finish", json={"address": "private-return-address", "bogus": True}
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("private-return-address", response.text)
+        self.assertEqual(client.get("/api/monitor/alerts").json(), [])
+        self.assertNotIn("code_challenge", client.get("/api/state").text)
+
     def test_configuration_camera_and_control(self):
         client = self.connected()
         token = "printer-test-access"

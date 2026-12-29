@@ -1,3 +1,4 @@
+import { printMonitor } from './monitor.js'
 import { makerLink } from './plugin-guide.js'
 import { printerConsole } from './console.js'
 import { bambuPrinters, isBambu } from './bambu-printer.js'
@@ -11,6 +12,11 @@ import { plates } from './plates.js'
 import { workshop } from './workshop.js'
 import { mountModel, mountLayer } from './viewer.js'
 import { createNexprint, nexModel } from './nexprint.js'
+
+// The callback page first drops its single-use query. Finish using the same
+// authenticated POST as the phone flow, keeping the workshop cookie Strict.
+const planReturn = location.pathname === '/auth/callback' ? location.href : ''
+if (planReturn) history.replaceState(null, '', '/#settings')
 
 const $ = (s, el = document) => el.querySelector(s)
 const $$ = (s, el = document) => [...el.querySelectorAll(s)]
@@ -329,6 +335,8 @@ function chrome() {
   header.innerHTML = `<div class="top"><a href="#discover" class="brand">${logo}</a>
   <div class="row">${btn('pick-printer', `<span class="dot"></span><span class="truncate">${esc(printer()?.name || 'Add printer')}</span>${i('chevron-down', 14)}`, '', 'printerpick')}
   ${ib('settings', 'settings', 'Settings', '', 'icon plain')}</div></div>`
+  header.insertAdjacentHTML('beforeend', '<div id="ai-alerts" role="alert"></div>')
+  monitor.poll(true)
   nav.innerHTML = tabs
     .map(
       ([id, icon, label]) =>
@@ -1629,12 +1637,11 @@ function drawStatus() {
   const file = db.jobs.find((j) => j.history.some((h) => h.filename === s.filename))?.title || s.filename
   $('#sensors').innerHTML =
     `<section class="panel pad"><div class="headline minor"><span class="pill ${s.ready ? 'ready' : esc(s.state)}">${s.ready ? 'Ready' : statusLabel(s.state)}</span>${ib('sync', 'refresh-cw', 'Refresh status', '', 'icon plain')}</div>
-    ${s.monitor?.message ? note(esc(s.monitor.message), 'eye', s.monitor.alert ? 'warn' : '') : ''}
-    ${s.monitor?.delivery_error ? note(esc(s.monitor.delivery_error), 'bell', 'warn') : ''}
     ${s.message ? note(esc(s.message), 'info', s.online ? '' : 'warn') : ''}
     ${file ? `<h3 class="filename">${esc(file)}</h3>${progress(s.progress * 100)}<div class="below"><strong>${Math.round(s.progress * 100)}%</strong><span>${s.layer ? 'Layer ' + s.layer + (s.layers ? ' / ' + s.layers : '') : s.elapsed != null ? duration(s.elapsed) : ''}</span><span>${s.eta != null ? duration(s.eta) + ' left' : ''}</span></div>` : ''}
     ${controls ? `<div class="row equal gap">${s.state === 'paused' ? btn('control', 'Resume', 'play', 'primary', 'resume') : btn('control', 'Pause', 'pause', '', 'pause')}${btn('control', 'Cancel', 'square', 'danger', 'cancel')}</div>` : ''}
     </section>
+    ${monitor.live(printer(), s)}
     ${
       s.online
         ? `<div class="stats${s.nozzles ? ' dual' : ''}">${(s.nozzles ? ['left', 'right'].map((side) => stat('thermometer', side === 'left' ? 'Left nozzle' : 'Right nozzle', temp(s.nozzles[side].now, s.nozzles[side].target))).join('') : stat('thermometer', 'Nozzle', temp(s.nozzle, s.nozzle_target))) + stat('layers', 'Bed', temp(s.bed, s.bed_target)) + stat('box', 'Chamber', temp(s.chamber))}</div>
@@ -1700,6 +1707,7 @@ function settings() {
     title('Settings', ib('back', 'x', 'Close settings')) +
     `<div class="settingsgrid"><div>${passwordButton()}<div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
     <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a printer', 'printer', 'listbtn')}${bambuButton()}</section>
+    ${monitor.panel()}
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
     <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}
     ${btn('bug-logs','<span class="grow">Bug logs<small>Transfer details, errors & reports</small></span>'+i('chevron-right',16),'file-text','listbtn')}</section>
@@ -1713,11 +1721,11 @@ function settings() {
       'Connections',
       pairs([
         ['Spoolman', db.spoolman ? 'Configured' : 'Off'],
-        ['Discord alerts', db.monitor.discord ? 'Configured' : 'Off'],
+        ['Discord alerts', db.monitor.discord || db.monitor.saved_hook ? 'Configured' : 'Off'],
         ['Obico camera checks', db.monitor.obico ? 'Configured' : 'Off'],
       ]) +
         db.monitor.issues.map((e) => note(esc(e), 'info', 'warn')).join('') +
-        '<p>Configure these optional services on the server. Camera checks issue alerts only. Spool usage is recorded manually in transfer history.</p>',
+        '<p>Manage camera checks and failure alerts under Print monitoring. Spool usage is recorded manually in transfer history.</p>',
       'bell',
     )}
     ${group('Install on your phone', '<p>Open this server over HTTPS. In Safari, choose Share → Add to Home Screen. In Chrome, choose Install app. Use a private network or VPN to reach your workshop.</p>', 'smartphone')}
@@ -1770,6 +1778,19 @@ const studio = workshop({
 const featured = featuredModels({
   $, api, btn, ib, esc, i, page, navTo, current: () => db, getLS, saveLS, date, thumb,
   openModel: openRemote, nex, toast, report,
+})
+const monitor = printMonitor({
+  $, api, btn, i, opt, esc, sheet, note, close, toast, report, confirmAction, refresh, date,
+  current: () => db, selected: () => selected,
+  updated: () => {
+    if (route === 'settings') settings()
+    if (route === 'live') sense()
+    monitor.poll(true)
+  },
+  inspect: id => {
+    if (!printer() || selected !== id) choosePrinter(id)
+    navTo('live')
+  },
 })
 const consoleView = printerConsole({ $, api, btn, ib, i, esc, sheet, report })
 const bambu = bambuPrinters({
@@ -1826,6 +1847,7 @@ const actions = {
   'infill-value': (v) => setInfill(+v),
   'support-mode': setSupports,
   'support-type': setSupports,
+  ...monitor.actions,
   ...connections.actions,
   ...manyfold.actions,
   ...printCode.actions,
@@ -2264,6 +2286,7 @@ document.addEventListener('change', (e) => {
 let pollingJobs = null
 async function poll() {
   if (!db || document.hidden) return
+  monitor.poll()
   consoleView.poll()
   if (Date.now() - lastSense > (route === 'live' ? 2100 : 18000)) sense()
   if (route === 'settings' && !modal.open && $('#systems') && Date.now() - (db.lastUpdateCheck || 0) > 15000) {
@@ -2326,6 +2349,7 @@ async function boot() {
     await refresh()
     render()
     sense()
+    monitor.restore(planReturn)
   } catch (e) {
     if (e.status === 401) login()
     else

@@ -8,3 +8,5 @@ websockets==15.0.1
 packaging==25.0
 av==19.1.0
 landlock==1.0.0.dev5 ; sys_platform == "linux"
+PyJWT[crypto]==2.15.1
+cryptography==51.0.1
