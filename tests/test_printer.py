@@ -320,6 +320,91 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(paths.count("/server/job_queue/status"), 2)
         self.assertNotIn("/printer/print/start", paths)
 
+    async def test_interrupted_middle_block_retries_only_unverified_bytes_on_the_same_ip(self):
+        data = bytes(range(251)) * 9300
+        unit = 1024 * 1024
+        ranges = []
+        self.path.write_bytes(data)
+
+        class Cut(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"partial bytes must not count"
+                raise httpx.RemoteProtocolError("cut")
+
+        async def capped(req):
+            self.assertEqual(req.method, "GET")
+            self.assertEqual(req.url.host, "192.168.1.50")
+            self.assertEqual(req.url.port, 7125)
+            self.assertEqual(req.headers["accept-encoding"], "identity")
+            start, end = map(int, req.headers["range"].removeprefix("bytes=").split("-"))
+            ranges.append((start, end))
+            end = min(end + 1, len(data))
+            headers = {"Content-Range": f"bytes {start}-{end - 1}/{len(data)}", "ETag": '"a"'}
+            if start >= unit and end - start > unit // 8:
+                return httpx.Response(206, headers=headers, stream=Cut())
+            return httpx.Response(206, headers=headers, content=data[start:end])
+
+        printer = self.build(capped, url="http://192.168.1.50:7125")
+        await printer.verify_file(self.path, FILE)
+        self.assertEqual(ranges[:3], [(0, unit - 1), (unit, 2 * unit - 1), (unit, unit + unit // 8 - 1)])
+        self.assertEqual(sum(start == 0 for start, _ in ranges), 1)
+        self.assertLess(ranges[-1][0], len(data))
+        self.assertGreaterEqual(ranges[-1][1], len(data) - 1)
+
+    async def test_bad_ranges_never_authorize_start_even_with_a_matching_body(self):
+        n = len(GCODE)
+        for bad in (
+            {},
+            {"Content-Range": f"bytes 1-{n}/{n + 1}"},
+            {"Content-Range": f"bytes 0-{n - 1}/*"},
+            {"Content-Range": f"bytes 0-{n - 1}/{n + 1}"},
+            {"Content-Range": f"bytes 0-{n - 1}/{n}", "Content-Length": str(n + 1)},
+            {"Content-Range": f"bytes 0-{n - 1}/{n}", "Content-Encoding": "other"},
+        ):
+
+            def invalid(req):
+                self.assertEqual(req.method, "GET")
+                return httpx.Response(206, content=GCODE, headers=bad)
+
+            with self.subTest(headers=bad), self.assertRaisesRegex(StartBlocked, "verification"):
+                await self.build(invalid).start(FILE, SHA)
+
+    async def test_file_changes_between_ranges_block_print_and_full_reply_resets_hash(self):
+        n = 1024 * 1024
+        data = b"a" * n + b"b"
+        self.path.write_bytes(data)
+        for mode in ("changed tag", "changed total", "changed bytes", "ignored range"):
+
+            def read(req):
+                self.assertEqual(req.method, "GET")
+                if req.headers["range"].startswith("bytes=0-"):
+                    return httpx.Response(
+                        206,
+                        content=data[:n],
+                        headers={
+                            "Content-Range": f"bytes 0-{n - 1}/{n + 1}",
+                            "ETag": '"a"',
+                        },
+                    )
+                if mode == "ignored range":
+                    return httpx.Response(200, content=data, headers={"ETag": '"a"'})
+                size = n + (2 if mode == "changed total" else 1)
+                body = b"x" if mode == "changed bytes" else data[n:] + b"b" * (size - n - 1)
+                return httpx.Response(
+                    206,
+                    content=body,
+                    headers={
+                        "Content-Range": f"bytes {n}-{size - 1}/{size}",
+                        "ETag": '"b"' if mode == "changed tag" else '"a"',
+                    },
+                )
+
+            if mode == "ignored range":
+                await self.build(read).verify_file(self.path, FILE)
+            else:
+                with self.subTest(mode=mode), self.assertRaises(StartBlocked):
+                    await self.build(read).start(FILE, hashlib.sha256(data).hexdigest())
+
     async def test_interrupted_download_restarts_verification_from_zero(self):
         class Broken(httpx.AsyncByteStream):
             async def __aiter__(self):
@@ -452,6 +537,14 @@ class TestMoonraker(unittest.IsolatedAsyncioTestCase):
             self.objects["print_stats"]["state"] = state
             await self.printer.control(action)
             self.assertEqual(self.calls[-1].url.path, "/printer/print/" + action)
+
+    async def test_direct_and_web_entries_for_one_printer_share_the_action_lock(self):
+        web = self.build(url="http://192.168.1.50")
+        direct = self.build(url="http://192.168.1.50:7125")
+        async with web._exclusive():
+            with self.assertRaisesRegex(PrinterError, "progress"):
+                await direct.start(FILE, SHA)
+        self.assertEqual(self.calls, [])
 
     async def test_parallel_start_rejected_and_emergency_stop_bypasses_lock(self):
         entered, unblock = asyncio.Event(), asyncio.Event()

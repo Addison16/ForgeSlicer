@@ -2513,3 +2513,10 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
   .coach-controls {flex-wrap: wrap}
 }
 .stats.dual { grid-template-columns: repeat(2, 1fr) }
+
+#bug-events { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere }
+#bug-events li { border-top: 1px solid var(--line); padding: 12px 0 }
+#bug-events small { color: var(--sub); font-variant-numeric: tabular-nums }
+#bug-events p { margin: 6px 0 0; font-size: 14px; color: var(--text) }
+#copy-status:not(:empty) { margin-top: 12px; color: var(--green) }
+#copy-status textarea { width: 100%; margin-top: 8px; font: 14px monospace }

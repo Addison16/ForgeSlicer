@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import (
     __version__,
     bambu,
+    buglog,
     connections,
     desktop_plugins,
     desktop_runtime,
@@ -74,6 +75,40 @@ def public_printer(p):
         **{k: v for k, v in p.items() if k not in ("api_key", "fingerprint", "camera_fingerprint")},
         "has_key": bool(p.get("api_key")),
     }
+
+
+def direct_peer(printer, printers):
+    """Only a saved plain-HTTP connection to the exact same private IP can qualify."""
+    if bambu.is_bambu(printer) or printer.get("print_code") or printer.get("api_key"):
+        return None
+    url = printer["url"]
+    if buglog.route(url)["route"] != "LAN IP" or url != "http://" + urlsplit(url).netloc:
+        return None
+    if urlsplit(url).port is not None:
+        return None
+    matches = [
+        p
+        for p in printers
+        if p["machine"] == printer["machine"]
+        and p["url"] == url + ":7125"
+        and not p.get("print_code")
+        and not p.get("api_key")
+    ]
+    return matches[0]["id"] if len(matches) == 1 else None
+
+
+def printer_choices():
+    printers = records("printers")
+    return [
+        public_printer(p)
+        if bambu.is_bambu(p)
+        else {
+            **public_printer(p),
+            **buglog.route(p["url"]),
+            "direct": direct_peer(p, printers),
+        }
+        for p in printers
+    ]
 
 
 def stop_process(proc):
@@ -145,6 +180,7 @@ async def slice_job(job):
                 if isinstance(error, ValueError)
                 else "Slicing failed or exceeded 30 minutes. See server logs."
             )
+            buglog.record("Slicing", error=error, exit=proc.returncode if proc else None)
             LOG.exception("Job %s failed", key)
             put("jobs", dict(current, state="failed", error=message[:600]))
     finally:
@@ -178,6 +214,7 @@ async def lifespan(app):
     locks.clear()
     for job in records("jobs"):
         if job["state"] == "slicing":
+            buglog.record("Slicing", reason="Worker stopped")
             put(
                 "jobs",
                 dict(job, state="failed", error="Server restarted during slicing. Please re-slice."),
@@ -262,7 +299,11 @@ async def guard(request: Request, call_next):
                 )
         if path != "/api/login" and not require_session(request):
             return fail(401, "Sign in to your server.")
-    transfer = path.startswith("/api/jobs/") and path.endswith("/send") and request.method == "POST"
+    transfer = (
+        path.startswith("/api/jobs/")
+        and path.endswith(("/send", "/verify"))
+        and request.method == "POST"
+    )
     job_write = transfer or path == "/api/jobs" and request.method == "POST"
     if job_write:
         transfers.add(id(request))
@@ -275,11 +316,25 @@ async def guard(request: Request, call_next):
                 response = await call_next(request)
         else:
             response = await call_next(request)
+    except Exception as exc:
+        if path.startswith("/api/") and path not in ("/api/login", "/api/password"):
+            buglog.record("Server", error=exc, status=500)
+        raise
     finally:
         if job_write:
             transfers.discard(id(request))
             if not transfers:
                 updates.save("transfer", until=0)
+    if response.status_code >= 400:
+        stage = {
+            "upload": "Model import",
+            "import_model": "Model import",
+            "nexprint_upload": "Model import",
+            "create_job": "Slice request",
+            "control": "Printer control",
+        }.get(getattr(request.scope.get("route"), "name", None))
+        if stage:
+            buglog.record(stage, status=response.status_code, reason="Rejected")
     response.headers["Cache-Control"] = (
         "no-store" if path.startswith(("/api/", "/_monitor/")) else "no-cache"
     )
@@ -428,7 +483,7 @@ def state():
         "connections": {key: connections.public(key) for key in ("manyfold", "thingiverse")},
         "nexprint_inbox": nexprint.configured(),
         "presets": records("presets"),
-        "printers": [public_printer(p) for p in records("printers")],
+        "printers": printer_choices(),
         "models": records("models"),
         "jobs": records("jobs"),
         "slicer": orca.available(),
@@ -438,6 +493,29 @@ def state():
         "spoolman": spools.enabled(),
         "monitor": monitor.settings(),
     }
+
+
+@app.get("/api/system/logs")
+def bug_logs():
+    return {"version": __version__, "limit": buglog.LIMIT, "events": buglog.recent()}
+
+
+@app.delete("/api/system/logs")
+def clear_bug_logs():
+    buglog.clear()
+    return {"ok": True}
+
+
+class PhoneError(Input):
+    reason: Literal["Script error", "Lost transfer reply"]
+    line: int | None = Field(None, ge=0, le=1000000)
+    status: int | None = Field(None, ge=400, le=599)
+
+
+@app.post("/api/system/logs")
+def log_phone_error(b: PhoneError):
+    buglog.record("Phone", reason=b.reason, line=b.line, status=b.status)
+    return {"ok": True}
 
 
 @app.get("/api/system")
@@ -1306,13 +1384,40 @@ async def control(key: str, b: Command):
     return await bambu.client(config, Printer).control(b.action, b.params)
 
 
-class Send(Input):
+class FileCheck(Input):
     printer: str
     revision: str
+    request_id: str = Field(pattern=r"^[0-9a-f]{16,64}$")
+
+
+@app.post("/api/jobs/{key}/verify")
+async def verify_upload(key: str, b: FileCheck):
+    # Use only a previously acknowledged filename from this job. No commands,
+    # job state changes, alternate addresses or new uploads on a file check.
+    async with locks["j" + key], locks["p" + b.printer]:
+        job = ready_job(key)
+        past = next((h for h in job["history"] if h["request_id"] == b.request_id), None)
+        if not past or past["state"] not in ("start blocked", "uploaded"):
+            raise ValueError("Choose an acknowledged upload that has not started.")
+        original = item("printers", past["printer"])
+        config = item("printers", b.printer)
+        if (
+            bambu.is_bambu(config)
+            or config["machine"] != job["machine"]
+            or config["revision"] != b.revision
+            or past.get("revision", original["revision"]) != original["revision"]
+            or b.printer not in (original["id"], direct_peer(original, records("printers")))
+        ):
+            raise ValueError("Printer configuration changed. Reopen this job and check the printer.")
+        trace = buglog.Transfer(config["url"])
+        await Printer(config, trace=trace).verify_file(JOBS / key / "print.gcode", past["filename"])
+        return {"verified": True, "ref": trace.ref}
+
+
+class Send(FileCheck):
     start: bool = False
     bed_clear: bool = False
     profile_checked: bool = False
-    request_id: str = Field(pattern=r"^[0-9a-f]{16,64}$")
 
 
 @app.post("/api/jobs/{key}/send")
@@ -1331,16 +1436,20 @@ async def send(key: str, b: Send):
         for past in job["history"]:
             if past["request_id"] == b.request_id:
                 raise ValueError("Already submitted. Check printer status before trying again.")
-        client = Printer(config)
+        trace = buglog.Transfer(config["url"])
+        client = Printer(config, trace=trace)
         if b.start:
-            status = await client.status(for_print=True)
-            if not status["ready"]:
-                reason = status.get("message") or "Printer is not idle. Check Live."
-                raise ValueError(f"Printer check failed before upload. {reason}")
+            with trace.step("Preflight"):
+                status = await client.status(for_print=True)
+                if not status["ready"]:
+                    reason = status.get("message") or "Printer is not idle. Check Live."
+                    raise PrinterError(f"Printer check failed before upload. {reason}", reason="Not ready")
         filename = f"ForgeSlice-{key[:10]}-{secrets.token_hex(4)}.gcode"
         event = {
             "request_id": b.request_id,
             "printer": b.printer,
+            "revision": b.revision,
+            "ref": trace.ref,
             "name": config["name"],
             "filename": filename,
             "at": time.time(),
@@ -1349,7 +1458,8 @@ async def send(key: str, b: Send):
         job["history"].insert(0, event)
         put("jobs", job)
         try:
-            result = await client.upload(JOBS / key / "print.gcode", filename)
+            with trace.step("Upload"):
+                result = await client.upload(JOBS / key / "print.gcode", filename)
         except PrinterError as exc:
             event["state"] = "upload unconfirmed"
             event["detail"] = f"G-code upload not confirmed. {exc} ForgeSlice sent no start command."
