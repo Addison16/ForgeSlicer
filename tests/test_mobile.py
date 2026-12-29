@@ -97,7 +97,7 @@ class Mobile(unittest.TestCase):
                     "test_plugin_",
                     "test_jobs_refresh",
                     "test_jobs_slice_warnings",
-                    "test_phone_transfer_loss",
+                    "test_phone_transfer_",
                     "test_partial_search",
                     "test_nexprint",
                     "test_featured",
@@ -1425,6 +1425,73 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector("[data-v=pause]", state="hidden")
         self.assertFalse(self.errors)
 
+    def test_phone_transfer_progress(self):
+        p = self.p
+        port = local_port()
+        sim = self.start(port, "/server/webcams/list", "tools.simulator", "--port", str(port))
+        self.act("pick-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "Workshop K1 Max")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector("#camera")
+        p.set_viewport_size({"width": 320, "height": 700})
+        imports = []
+        p.route("**/api/upload", lambda r: imports.append(r))
+        p.set_input_files("#upload", ROOT / "samples" / "axis.stl")
+        p.wait_for_selector(".transfer-panel progress")
+        self.assertEqual(len(imports), 1)
+        imports[0].continue_()
+        # Software WebGL may still be drawing the first frame of the preview.
+        p.wait_for_selector("#fitmsg.good", timeout=30000)
+        p.click("#slice", timeout=30000)
+        p.wait_for_selector("#slider", timeout=45000)
+        sends, reads = [], []
+        state = dict(active=True, mode="print", stage="Upload", bytes=262144, total=1048576)
+
+        def progress(route):
+            reads.append(route.request.method)
+            route.fulfill(json={**state, "request_id": sends[0].request.post_data_json["request_id"]})
+
+        p.route("**/api/jobs/*/send", lambda r: sends.append(r))
+        p.route("**/api/jobs/*/transfer-progress", progress)
+        self.act("transfer", "start")
+        for box in p.locator("#transfer input").all():
+            box.check()
+        p.click("#transfer button")
+        panel = p.locator(".transfer-panel")
+        panel.get_by_text("25%", exact=True).wait_for()
+        self.assertIn("Uploading G-code", panel.inner_text())
+        self.assertEqual(panel.locator("progress").evaluate("el => el.position"), 0.25)
+        self.assertTrue(p.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth"))
+        self.act("close")
+        self.assertFalse(p.locator('[data-action="transfer"][data-v="start"]').is_visible())
+        self.act("show-transfer")
+        state.update(bytes=1048576)
+        panel.get_by_text("Confirming upload").wait_for()
+        state.update(stage="Verification", bytes=524288, notice="Retry")
+        panel.get_by_text("50%", exact=True).wait_for()
+        self.assertIn("Retrying", panel.inner_text())
+        self.assertIn("Verifying G-code", panel.inner_text())
+        state.update(stage="Readiness", bytes=None, total=None, notice="")
+        panel.get_by_text("Checking print queue").wait_for()
+        state.update(stage="Start")
+        panel.get_by_text("Starting print").wait_for()
+        self.assertNotIn("100%", panel.inner_text())
+        self.assertEqual(panel.locator("li.done").count(), 4)
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(set(reads), {"GET"})
+        # The phone loses the original response. Follow the matching request
+        # through confirmation, then read history without resubmitting it.
+        self.assertEqual(sends[0].fetch().status, 200)
+        sends[0].fulfill(status=504, body="Lost response")
+        state.update(notice="Checking")
+        panel.get_by_text("Checking print status").wait_for()
+        state.update(active=False)
+        p.wait_for_selector('#display-message:has-text("Simulated print in progress")')
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(panel.count(), 0)
+        self.assertFalse(self.errors)
+
     def test_phone_transfer_loss(self):
         p = self.p
         port = local_port()
@@ -1439,8 +1506,9 @@ class Mobile(unittest.TestCase):
             "name": "Downloads – bracket (2).STL", "mimeType": "model/stl",
             "buffer": (ROOT / "samples" / "axis.stl").read_bytes(),
         })
-        p.wait_for_selector("#fitmsg.good")
-        p.click("#slice")
+        # Software WebGL may still be drawing the first frame of the preview.
+        p.wait_for_selector("#fitmsg.good", timeout=30000)
+        p.click("#slice", timeout=30000)
         p.wait_for_selector("#slider", timeout=45000)
         sends = []
 

@@ -59,6 +59,7 @@ model_slots = asyncio.Semaphore(2)
 queue_event = asyncio.Event()
 running = {}
 transfers = set()
+live_transfers = {}
 samples = []
 COOKIE = "forge_session"
 
@@ -212,6 +213,7 @@ async def lifespan(app):
     queue_event = asyncio.Event()
     model_slots = asyncio.Semaphore(2)
     locks.clear()
+    live_transfers.clear()
     for job in records("jobs"):
         if job["state"] == "slicing":
             buglog.record("Slicing", reason="Worker stopped")
@@ -1390,17 +1392,50 @@ class FileCheck(Input):
     request_id: str = Field(pattern=r"^[0-9a-f]{16,64}$")
 
 
+@contextlib.asynccontextmanager
+async def track_transfer(key, b, mode):
+    # One process owns this data volume. Keep live counters in memory, out of
+    # SQLite and job history. Polls must never wait on a job or printer lock.
+    if key in live_transfers:
+        raise HTTPException(409, "This job already has a transfer in progress. Check Live.")
+    async with locks["j" + key], locks["p" + b.printer]:
+        job = ready_job(key)
+        config = item("printers", b.printer)
+        trace = buglog.Transfer(config["url"])
+        live_transfers[key] = (b.request_id, mode, trace)
+        try:
+            yield job, config, trace
+        finally:
+            live_transfers.pop(key, None)
+
+
+@app.get("/api/jobs/{key}/transfer-progress")
+async def transfer_progress(key: str):
+    current = live_transfers.get(key)
+    if not current:
+        return {"active": False}
+    token, mode, trace = current
+    # Explicit fields only. Never serialize a printer config or diagnostic object.
+    return {
+        "active": True,
+        "request_id": token,
+        "mode": mode,
+        "stage": trace.stage,
+        "bytes": trace.metrics.get("bytes"),
+        "total": trace.metrics.get("total"),
+        "notice": trace.notice,
+    }
+
+
 @app.post("/api/jobs/{key}/verify")
 async def verify_upload(key: str, b: FileCheck):
     # Use only a previously acknowledged filename from this job. No commands,
     # job state changes, alternate addresses or new uploads on a file check.
-    async with locks["j" + key], locks["p" + b.printer]:
-        job = ready_job(key)
+    async with track_transfer(key, b, "check") as (job, config, trace):
         past = next((h for h in job["history"] if h["request_id"] == b.request_id), None)
         if not past or past["state"] not in ("start blocked", "uploaded"):
             raise ValueError("Choose an acknowledged upload that has not started.")
         original = item("printers", past["printer"])
-        config = item("printers", b.printer)
         if (
             bambu.is_bambu(config)
             or config["machine"] != job["machine"]
@@ -1409,7 +1444,6 @@ async def verify_upload(key: str, b: FileCheck):
             or b.printer not in (original["id"], direct_peer(original, records("printers")))
         ):
             raise ValueError("Printer configuration changed. Reopen this job and check the printer.")
-        trace = buglog.Transfer(config["url"])
         await Printer(config, trace=trace).verify_file(JOBS / key / "print.gcode", past["filename"])
         return {"verified": True, "ref": trace.ref}
 
@@ -1422,9 +1456,7 @@ class Send(FileCheck):
 
 @app.post("/api/jobs/{key}/send")
 async def send(key: str, b: Send):
-    async with locks["j" + key], locks["p" + b.printer]:
-        job = ready_job(key)
-        config = item("printers", b.printer)
+    async with track_transfer(key, b, "print" if b.start else "upload") as (job, config, trace):
         if config["machine"] != job["machine"] or config["revision"] != b.revision:
             raise ValueError("Printer configuration changed. Reopen this job and check the printer.")
         if job.get("print_code") != config.get("print_code") or (
@@ -1436,7 +1468,6 @@ async def send(key: str, b: Send):
         for past in job["history"]:
             if past["request_id"] == b.request_id:
                 raise ValueError("Already submitted. Check printer status before trying again.")
-        trace = buglog.Transfer(config["url"])
         client = Printer(config, trace=trace)
         if b.start:
             with trace.step("Preflight"):

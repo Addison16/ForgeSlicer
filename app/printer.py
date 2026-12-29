@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import io
 import json
 import re
 from contextlib import asynccontextmanager
@@ -294,6 +295,20 @@ async def _decode_frames(response: httpx.Response) -> AsyncIterator[bytes]:
     raise PrinterError("Camera stream ended. Reconnect to try again.")
 
 
+class _UploadReader(io.BufferedReader):
+    """Count only G-code bytes handed to HTTPX, excluding multipart overhead."""
+
+    def __init__(self, path, metrics):
+        super().__init__(path.open("rb", buffering=0))
+        self.metrics = metrics
+
+    def read(self, size=-1):
+        # HTTPX requests the next chunk after writing the last one. The final
+        # read at EOF means all bytes were sent, not that Moonraker accepted them.
+        self.metrics["bytes"] = self.tell()
+        return super().read(size)
+
+
 class Printer:
     def __init__(self, config: dict, *, transport=None, trace=None):
         self.config = validate_config(config)
@@ -572,7 +587,7 @@ class Printer:
                 if not 0 < size <= _MAX_GCODE:
                     raise PrinterError("G-code file is empty or larger than 1 GiB.")
                 checksum = await asyncio.to_thread(_digest, path)
-                with path.open("rb") as handle:
+                with _UploadReader(path, self.trace.metrics) as handle:
                     result = await self._request(
                         client,
                         "/server/files/upload",
@@ -668,6 +683,7 @@ class Printer:
             except _Interrupted as exc:
                 error = exc
             else:
+                self.trace.notice = ""
                 digest, offset, total, validator = candidate, count, size, tag
                 failures = 0
                 if full or offset == total:

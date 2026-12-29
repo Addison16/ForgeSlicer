@@ -16,7 +16,9 @@ import struct
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import AsyncMock, MagicMock, patch
 from zipfile import ZipFile
 
@@ -1613,6 +1615,59 @@ class Api(unittest.TestCase):
         incompatible = {**body, "request_id": "4" * 16, "revision": changed["revision"]}
         self.assertEqual(client.post(endpoint, json=incompatible).status_code, 400)
         self.assertEqual(self.device.upload.await_count, 3)
+
+    def test_live_transfer_is_private_nonblocking_and_cleared_on_exit(self):
+        client = self.connected()
+        printer = self.printer(client, api_key="secret", name="Private printer")
+        job = store.put("jobs", dict(machine="k1max", state="ready", history=[]))
+        base = "/api/jobs/" + job["id"]
+        progress = base + "/transfer-progress"
+        payload = dict(printer=printer["id"], revision=printer["revision"], request_id="f" * 16)
+        self.assertEqual(self.client().get(progress).status_code, 401)
+        self.assertEqual(self.ok(client.get(progress)), {"active": False})
+        reading, resume = Event(), Event()
+
+        async def upload(path, filename):
+            trace = self.printers.call_args.kwargs["trace"]
+            trace.metrics.update(bytes=2048, total=8192, secret="sensitive")
+            reading.set()
+            await asyncio.to_thread(resume.wait, 10)
+            return {"checksum": "a" * 64}
+
+        self.device.upload.side_effect = upload
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(client.post, base + "/send", json=payload)
+            try:
+                self.assertTrue(reading.wait(5))
+                r = client.get(progress)
+                self.assertEqual(r.headers["cache-control"], "no-store")
+                data = self.ok(r)
+                self.assertEqual(
+                    data,
+                    dict(
+                        active=True,
+                        mode="upload",
+                        stage="Upload",
+                        bytes=2048,
+                        total=8192,
+                        notice="",
+                        request_id=payload["request_id"],
+                    ),
+                )
+                self.assertEqual(
+                    self.ok(client.get("/api/jobs/other/transfer-progress")), {"active": False}
+                )
+                self.assertEqual(client.post(base + "/send", json=payload).status_code, 409)
+                self.assertFalse(pending.done())
+            finally:
+                resume.set()
+            self.assertEqual(self.ok(pending.result())["state"], "uploaded")
+        self.device.upload.assert_awaited_once()
+        self.device.start.assert_not_awaited()
+        self.assertEqual(self.ok(client.get(progress)), {"active": False})
+        self.device.verify_file.side_effect = main.PrinterError("No connection")
+        self.assertEqual(client.post(base + "/verify", json=payload).status_code, 400)
+        self.assertEqual(self.ok(client.get(progress)), {"active": False})
 
     def test_direct_lan_preference_and_read_only_check_of_an_existing_upload(self):
         client = self.connected()

@@ -6,6 +6,7 @@ import { manyfoldBrowser } from './manyfold.js'
 import { catalogConnections } from './connections.js'
 import { featuredModels } from './featured.js'
 import { operations } from './operations.js'
+import { progressPanel, uploadForm, watchTransfer } from './transfer-progress.js'
 import { plates } from './plates.js'
 import { workshop } from './workshop.js'
 import { mountModel, mountLayer } from './viewer.js'
@@ -157,7 +158,7 @@ function report(e) {
   }
   toast(msg, true)
 }
-async function api(path, body, method, signal) {
+async function api(path, body, method, signal, onUpload) {
   const options = {
     method: method || (body === undefined ? 'GET' : 'POST'),
     signal,
@@ -171,7 +172,9 @@ async function api(path, body, method, signal) {
   }
   let res
   try {
-    res = await fetch('/api/' + path, options)
+    res = onUpload
+      ? await uploadForm('/api/' + path, options, onUpload)
+      : await fetch('/api/' + path, options)
   } catch {
     throw Error('Server unreachable. Check Wi-Fi or your VPN, then check job status before resending.')
   }
@@ -1115,6 +1118,35 @@ function jobProgress(j) {
   return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${jobPhase(j)}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', j.kind === 'project'?'Cancel export':'Cancel slice', 'x', '', j.id)}</div>`
 }
 const connectionLabel = (p) => p.route ? `${p.route} · port ${p.port}` : 'Saved connection'
+const activeTransfers = new Map()
+function transferButtons() {
+  const actions = $('#transfer-actions')
+  if (!actions) return
+  const busy = activeTransfers.has(routeId)
+  for (const button of $$('[data-action="transfer"]', actions)) button.hidden = busy
+  $('[data-action="show-transfer"]', actions).hidden = !busy
+  for (const control of $$('#destination, [data-action="check-file"]')) control.disabled = busy
+}
+function beginTransfer(job, printer, mode, token) {
+  const tracker = watchTransfer(api, job.id, token, mode, printer.name + ' · ' + connectionLabel(printer))
+  const open = () => {
+    const heading = { print: 'Send & print', upload: 'Upload only', check: 'Check file only' }[mode]
+    sheet(heading, '<div id="progress-slot"></div><p>Closing this view won’t stop the transfer.</p>')
+    $('#progress-slot').replaceWith(tracker.panel)
+  }
+  activeTransfers.set(job.id, open)
+  transferButtons()
+  open()
+  return {
+    pending: tracker.panel,
+    follow: tracker.follow,
+    stop() {
+      tracker.stop()
+      activeTransfers.delete(job.id)
+      transferButtons()
+    },
+  }
+}
 function checkFile(id) {
   const job = find('jobs', routeId)
   const event = job.history.find((h) => h.request_id === id)
@@ -1132,8 +1164,7 @@ function checkFile(id) {
   )
   answer = async () => {
     const p = choices.find((choice) => choice.id === $('#check-printer').value)
-    sheet('Checking G-code', `<p role="status">${spinner} Reading from ${esc(p.name)}…</p>`)
-    const pending = $('#sheet .sheethead')
+    const { pending, stop } = beginTransfer(job, p, 'check', id)
     let result
     try {
       const response = await api('jobs/' + job.id + '/verify', {
@@ -1144,6 +1175,8 @@ function checkFile(id) {
     } catch (e) {
       if (e.status === 401) throw e
       result = note(esc(e.message), 'triangle-alert', 'warn')
+    } finally {
+      stop()
     }
     if (pending.isConnected)
       sheet('File check', result + pairs([['Printer', p.name], ['Connection', connectionLabel(p)]]) +
@@ -1253,8 +1286,11 @@ function review() {
   <div id="spool-info"></div>
   <div id="transfer-history">${transferHistory(j)}</div>
   ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name + ' · ' + connectionLabel(p), target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
-  <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
+  <div class="actionbar" id="transfer-actions">
+  ${btn('show-transfer', 'View progress', 'gauge', 'primary grow', '', 'hidden')}
+  ${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
   </div></div><dialog id="slice-dialog" aria-label="Sliced print preview"></dialog>`
+  transferButtons()
   layerView = mountLayer($('#layer'), {
     ...ma, layers: stats.layers, lineWidth: a.nozzle * 1.05, layerHeight: a.layer, onFace: showFace,
   })
@@ -1371,10 +1407,7 @@ function transfer(start) {
   }
   answer = async (form) => {
     const fields = new FormData(form)
-    const pending = document.createElement('div')
-    pending.setAttribute('role', 'status')
-    pending.innerHTML = spinner + (start ? ' Sending and checking G-code…' : ' Uploading G-code…')
-    form.replaceWith(pending)
+    const { pending, stop, follow } = beginTransfer(j, p, start ? 'print' : 'upload', token)
     const expected = start ? 'started' : 'uploaded'
     const matches = (h) => h?.request_id === token && h.printer === p.id
     let result
@@ -1390,7 +1423,10 @@ function transfer(start) {
       if (!matches(result) || result.state !== expected) throw Error('Missing confirmation')
     } catch (e) {
       if (e.status === 401 || !db) throw e
-      if (!e.status || e.status >= 500) phoneError('Lost transfer reply', { status: e.status })
+      if (!e.status || e.status >= 500) {
+        phoneError('Lost transfer reply', { status: e.status })
+        await follow()
+      }
       // A phone or proxy can lose the reply while the server finishes the transfer.
       // Read the original request's history, never repeat the send.
       const jobs = await api('jobs', undefined, 'GET', AbortSignal.timeout?.(5000)).catch(() => null)
@@ -1407,18 +1443,23 @@ function transfer(start) {
           $('#transfer-history').innerHTML = transferHistory(current)
         }
         if (!pending.isConnected) return toast(detail, true)
-        pending.innerHTML = note(esc(detail), 'triangle-alert', 'warn') +
+        sheet('Transfer status', note(esc(detail), 'triangle-alert', 'warn') +
           btn('transfer-live', 'Check Live', 'radio', 'wide', p.id) +
-          btn('bug-logs', 'Bug logs', 'file-text', 'wide')
-        pending.scrollIntoView({ block: 'nearest' })
+          btn('bug-logs', 'Bug logs', 'file-text', 'wide'))
         return
       }
+    } finally {
+      stop()
     }
     if (!db) return
     const newest = find('jobs', j.id)
     pageCycle++
     if (newest) newest.history = [result, ...newest.history.filter((h) => h.request_id !== token)]
-    if (!pending.isConnected) return
+    if (!pending.isConnected) {
+      if (route === 'review' && routeId === j.id && $('#transfer-history') && newest)
+        $('#transfer-history').innerHTML = transferHistory(newest)
+      return toast(start ? 'Print started' : 'G-code uploaded')
+    }
     close()
     choosePrinter(p.id)
     if (start) navTo('live')
@@ -1935,6 +1976,7 @@ const actions = {
     const j = find('jobs', v)
     startDraft(find('models', j.model), j)
   },
+  'show-transfer': () => activeTransfers.get(routeId)?.(),
   transfer: (v) => transfer(v === 'start'),
   'transfer-live': (id) => {
     close()
@@ -2136,11 +2178,14 @@ async function uploadFile(el) {
       throw Error('File too large. The limit is ' + (isModel ? '80' : '10') + ' MB.')
     const form = new FormData()
     form.append('file', f)
-    sheet('Importing', spinner + `<p>${esc(f.name)}</p>`)
-    const m = await api(isModel ? 'upload' : 'profiles', form)
+    const view = progressPanel('import', f.name)
+    sheet(isModel ? 'Import model' : 'Import profiles', '<div id="progress-slot"></div>')
+    $('#progress-slot').replaceWith(view.panel)
+    const m = await api(isModel ? 'upload' : 'profiles', form, 'POST', undefined, view.update)
+      .finally(view.stop)
     if (isModel) {
       db.models.unshift(m)
-      if (modal.open) startDraft(m)
+      if (view.panel.isConnected) startDraft(m)
     } else {
       await refresh()
       close()

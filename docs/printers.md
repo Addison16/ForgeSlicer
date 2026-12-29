@@ -75,6 +75,12 @@ ForgeSlice relays video through the authenticated app. Camera requests never rec
 - Progress uses Klipper's virtual SD card file position. Remaining time is an estimate from the printing duration and file progress. A lengthy startup or a change of layer complexity can move that estimate. Layer counts depend on `SET_PRINT_STATS_INFO` in the file.
 - Light control uses SimpleAF's `output_pin light_pin` when present. Speed override applies Klipper's `M220` while printing or paused. Emergency stop calls Moonraker's shutdown endpoint directly. Network controls cannot replace an operator at the machine.
 
+## Follow a transfer
+
+During **Upload only**, **Print** or **Check file only**, the panel shows elapsed time and the current step. The upload percentage counts file bytes sent by the server. At 100%, ForgeSlice still waits for Moonraker to accept the file. Verification has its own percentage as ForgeSlice reads the file back. When a block must be retried, the count can return to the last complete block.
+
+While checking the queue or waiting for a start reply, the bar shows completed steps. **Starting print** means ForgeSlice is waiting for confirmation. Once confirmed, **Live** shows the actual print. Closing the panel leaves the request running. In the same browser tab, reopen the job and tap **View progress** to follow it again. Viewing progress sends no commands to the printer.
+
 ## When a transfer stops
 
 Check the printer and **Live** or Fluidd before sending anything again. A lost reply can occur after the printer has already started. In **Jobs**, open the original slice and expand **Transfer history**. The file on the printer has a unique `ForgeSlice-…gcode` name even if the model came from your phone.

@@ -10,7 +10,9 @@
 
 **Settings → Bug logs** shows recent errors, transfer stages and retry details. Copy or save a report without including addresses, credentials, filenames or G-code. [Read the troubleshooting guide](docs/printers.md#bug-logs)
 
-## Transfer history
+## Transfer progress and history
+
+**Follow an upload from your phone.** File transfers show the percentage, bytes and elapsed time. After you confirm **Print**, the panel tracks the printer check, upload, verification, queue check and start confirmation. Close it and tap **View progress** on the same job to reopen it.
 
 **Check what happened after a lost Moonraker reply.** ForgeSlice rechecks readiness after an interrupted status request. If a print start reply goes missing, it checks which file is active without sending another start. Use **Check Live** or open the job’s **Transfer history** to see where the transfer stopped. [Troubleshoot a transfer](docs/printers.md#when-a-transfer-stops)
 
