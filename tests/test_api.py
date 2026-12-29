@@ -1614,6 +1614,103 @@ class Api(unittest.TestCase):
         self.assertEqual(client.post(endpoint, json=incompatible).status_code, 400)
         self.assertEqual(self.device.upload.await_count, 3)
 
+    def test_direct_lan_preference_and_read_only_check_of_an_existing_upload(self):
+        client = self.connected()
+        host = "http://192.168.1.50"
+        old = self.printer(client, url=host)
+        direct = self.printer(client, url=host + ":7125", name="Direct")
+        unrelated = self.printer(client, url="http://192.168.1.51:7125")
+        named = self.printer(client, url="http://device.local")
+        choices = {p["id"]: p for p in self.ok(client.get("/api/state"))["printers"]}
+        self.assertEqual(choices[old["id"]]["direct"], direct["id"])
+        self.assertEqual(choices[direct["id"]]["route"], "LAN IP")
+        self.assertEqual(choices[direct["id"]]["port"], 7125)
+        self.assertIsNone(choices[named["id"]]["direct"])
+        self.assertEqual(choices[named["id"]]["route"], "Hostname")
+        for extra in (
+            {"api_key": "key"},
+            {"print_code": {"start": "G28"}},
+            {"url": host + "/sub"},
+            {"url": host.replace("http:", "https:")},
+            {"machine": "k1"},
+        ):
+            self.assertIsNone(main.direct_peer(old | extra, [direct]))
+        self.assertIsNone(main.direct_peer(old, [direct, direct]))
+        # v0.6.14 history has no saved revision or diagnostic reference.
+        event = {
+            "printer": old["id"],
+            "state": "start blocked",
+            "request_id": "a" * 16,
+            "filename": "ForgeSlice-12345-abc.gcode",
+        }
+        job = store.put("jobs", dict(state="ready", machine="k1max", history=[event]))
+        path = "/api/jobs/" + job["id"] + "/verify"
+        body = dict(printer=direct["id"], revision=direct["revision"], request_id=event["request_id"])
+        self.assertEqual(self.client().post(path, json=body).status_code, 401)
+        for bad in (
+            {"printer": unrelated["id"], "revision": unrelated["revision"]},
+            {"request_id": "0" * 16},
+            {"revision": "stale"},
+            {"filename": "arbitrary.gcode"},
+            {"start": True},
+        ):
+            self.assertGreaterEqual(client.post(path, json=body | bad).status_code, 400)
+        self.device.verify_file.assert_not_awaited()
+        result = self.ok(client.post(path, json=body))
+        self.assertTrue(result["verified"])
+        self.assertEqual(self.printers.call_args.args[0]["url"], host + ":7125")
+        self.device.verify_file.assert_awaited_once_with(
+            main.JOBS / job["id"] / "print.gcode", event["filename"]
+        )
+        self.assertEqual(store.get("jobs", job["id"]), job)
+        for bad in ({"revision": "changed"}, {"state": "start unconfirmed"}, {"state": "started"}):
+            store.put("jobs", job | {"history": [event | bad]})
+            self.assertEqual(client.post(path, json=body).status_code, 400)
+        self.device.upload.assert_not_awaited()
+        self.device.start.assert_not_awaited()
+        self.device.control.assert_not_awaited()
+
+    def test_bug_logs_are_bounded_authenticated_and_exclude_free_text(self):
+        client = self.connected()
+        guest = self.client()
+        url = "/api/system/logs"
+        for method in ("get", "delete", "post"):
+            self.assertEqual(getattr(guest, method)(url).status_code, 401)
+        self.assertEqual(client.post(url, json={"reason": "secret"}).status_code, 422)
+        self.assertEqual(
+            client.post(url, json={"reason": "Script error", "url": "secret"}).status_code, 422
+        )
+        with patch.object(main.buglog, "LIMIT", 3):
+            for line in range(4):
+                self.ok(client.post(url, json={"reason": "Script error", "line": line}))
+            printer = self.printer(client, name="Secret printer", api_key="secret-api-key")
+            job = store.put("jobs", dict(machine="k1max", state="ready", history=[]))
+            self.device.upload.side_effect = main.PrinterError(
+                "secret file.gcode and secret-api-key", reason="HTTP", status=413
+            )
+            request_id = "9" * 16
+            res = client.post(
+                "/api/jobs/" + job["id"] + "/send",
+                json={
+                    "request_id": request_id,
+                    "printer": printer["id"],
+                    "revision": printer["revision"],
+                },
+            )
+            self.assertEqual(res.status_code, 400)
+            response = client.get(url)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            events = self.ok(response)["events"]
+            self.assertEqual(len(events), 3)
+            self.assertEqual([e["line"] for e in events[1:]], [3, 2])
+            self.assertEqual((events[0]["stage"], events[0]["status"]), ("Upload", 413))
+            self.assertEqual(events[0]["ref"], store.get("jobs", job["id"])["history"][0]["ref"])
+            for private in ("secret", "printer.invalid", ".gcode", job["id"], request_id, printer["id"]):
+                self.assertNotIn(private, response.text.lower())
+        self.ok(client.delete(url))
+        self.assertFalse(self.ok(client.get(url))["events"])
+        self.assertTrue(store.get("jobs", job["id"])["history"])
+
     def test_transfer_errors_identify_the_stage_and_persist_in_job_history(self):
         client = self.connected()
         printer = self.printer(client)

@@ -186,6 +186,14 @@ async function api(path, body, method, signal) {
   }
   return result
 }
+function phoneError(reason, detail = {}) {
+  if (db) api('system/logs', { reason, ...detail }).catch(() => {})
+}
+let scriptErrors = 0
+window.addEventListener('error', (e) => {
+  if (e.filename?.startsWith(location.origin + '/static/') && scriptErrors++ < 5)
+    phoneError('Script error', { line: e.lineno })
+})
 async function refresh() {
   db = await api('state')
   if (!printer()) selected = db.printers[0]?.id || ''
@@ -1106,6 +1114,42 @@ function jobPhase(j) {
 function jobProgress(j) {
   return `<div class="panel wait">${j.state === 'slicing' ? spinner : i('clock', 32)}<h2>${jobPhase(j)}</h2>${progress(j.progress)}<p>You can leave this screen. The server will keep working.</p>${btn('cancel-slice', j.kind === 'project'?'Cancel export':'Cancel slice', 'x', '', j.id)}</div>`
 }
+const connectionLabel = (p) => p.route ? `${p.route} · port ${p.port}` : 'Saved connection'
+function checkFile(id) {
+  const job = find('jobs', routeId)
+  const event = job.history.find((h) => h.request_id === id)
+  const original = find('printers', event.printer)
+  if (!original) throw Error('The original printer is no longer available.')
+  const direct = find('printers', original.direct)
+  const choices = [direct, original].filter(Boolean)
+  sheet(
+    'Check file only',
+    '<p>Compare the uploaded file with this slice. No upload or start command will be sent.</p>' +
+    pairs([['Printer file', event.filename]]) +
+    `<label>Connection<select id="check-printer">${choices.map((p) =>
+      opt(p.id, p.name + ' · ' + connectionLabel(p), choices[0].id)).join('')}</select></label>` +
+    btn('confirm', 'Verify G-code', 'check', 'primary wide'),
+  )
+  answer = async () => {
+    const p = choices.find((choice) => choice.id === $('#check-printer').value)
+    sheet('Checking G-code', `<p role="status">${spinner} Reading from ${esc(p.name)}…</p>`)
+    const pending = $('#sheet .sheethead')
+    let result
+    try {
+      const response = await api('jobs/' + job.id + '/verify', {
+        printer: p.id, revision: p.revision, request_id: id,
+      })
+      if (response?.verified !== true) throw Error('File check unconfirmed.')
+      result = note('File matches the reviewed slice. No print was started.', 'circle-check')
+    } catch (e) {
+      if (e.status === 401) throw e
+      result = note(esc(e.message), 'triangle-alert', 'warn')
+    }
+    if (pending.isConnected)
+      sheet('File check', result + pairs([['Printer', p.name], ['Connection', connectionLabel(p)]]) +
+        btn('bug-logs', 'Bug logs', 'file-text', 'wide'))
+  }
+}
 function transferHistory(j) {
   if (!j.history.length) return ''
   const rows = j.history.map((h) => {
@@ -1114,6 +1158,9 @@ function transferHistory(j) {
       row += note(esc(h.detail), 'triangle-alert', 'warn')
       if (h.filename) row += pairs([['Printer file', h.filename]])
     }
+    if (h.filename && ['uploaded', 'start blocked'].includes(h.state) && find('printers', h.printer))
+      row += btn('check-file', 'Check file only', 'check', 'wide', h.request_id)
+    if (h.detail) row += btn('bug-logs', h.ref ? 'Bug logs · #' + esc(h.ref) : 'Bug logs', 'file-text', 'wide')
     if (h.usage) {
       const hint = h.usage.status === 'unconfirmed' ? ' · Check Spoolman before updating inventory.' : ''
       row += note(esc(h.usage.grams) + ' g · Spool #' + esc(h.usage.spool) + ' · ' + esc(h.usage.status) + hint)
@@ -1155,7 +1202,9 @@ function review() {
   const changed = assigned && (assigned.machine !== j.machine || !printCode.matches(j, assigned))
   const printerList = changed ? [] : matching.filter((p) => printCode.matches(j, p))
   const needsSlice = !printerList.length && (changed || matching.length || j.print_code)
+  const preferred = assigned || printer()
   const target =
+    printerList.find((p) => p.id === preferred?.direct) ||
     printerList.find((p) => p.id === j.printer) ||
     printerList.find((p) => p.id === selected) ||
     printerList[0]
@@ -1203,7 +1252,7 @@ function review() {
   ${btn('estimate','Plate cost & pricing','coins','wide gap',j.id)}
   <div id="spool-info"></div>
   <div id="transfer-history">${transferHistory(j)}</div>
-  ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name, target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
+  ${target ? `<label>Send to<select id="destination">${printerList.map((p) => opt(p.id, p.name + ' · ' + connectionLabel(p), target.id)).join('')}</select></label>` : needsSlice ? note('The printer or its G-code changed. Select the destination in Prepare and re-slice.', 'triangle-alert', 'warn') : note('Add a matching ' + ma.name + ' to send this file.')}
   <div class="actionbar">${target ? btn('transfer', 'Upload only', 'upload', 'grow', 'upload') + btn('transfer', 'Print', 'printer', 'primary grow', 'start') : needsSlice ? btn('reslice','Edit & re-slice','layers','primary wide',j.id) : btn('add-printer', 'Add printer', 'plus', 'primary wide', j.machine)}</div>
   </div></div><dialog id="slice-dialog" aria-label="Sliced print preview"></dialog>`
   layerView = mountLayer($('#layer'), {
@@ -1296,6 +1345,7 @@ function transfer(start) {
   ${warningPanel(j)}
   ${pairs([
     ['Printer', p.name],
+    ['Connection', connectionLabel(p)],
     ['Machine', machine(p.machine).name],
     ['Model', j.title],
     ['Filament', a.filament + ' · ' + fmt(j.metrics.grams) + ' g'],
@@ -1340,6 +1390,7 @@ function transfer(start) {
       if (!matches(result) || result.state !== expected) throw Error('Missing confirmation')
     } catch (e) {
       if (e.status === 401 || !db) throw e
+      if (!e.status || e.status >= 500) phoneError('Lost transfer reply', { status: e.status })
       // A phone or proxy can lose the reply while the server finishes the transfer.
       // Read the original request's history, never repeat the send.
       const jobs = await api('jobs', undefined, 'GET', AbortSignal.timeout?.(5000)).catch(() => null)
@@ -1357,7 +1408,8 @@ function transfer(start) {
         }
         if (!pending.isConnected) return toast(detail, true)
         pending.innerHTML = note(esc(detail), 'triangle-alert', 'warn') +
-          btn('transfer-live', 'Check Live', 'radio', 'wide', p.id)
+          btn('transfer-live', 'Check Live', 'radio', 'wide', p.id) +
+          btn('bug-logs', 'Bug logs', 'file-text', 'wide')
         pending.scrollIntoView({ block: 'nearest' })
         return
       }
@@ -1608,7 +1660,8 @@ function settings() {
     `<div class="settingsgrid"><div>${passwordButton()}<div class="headline minor"><h2>Printers</h2>${btn('add-printer', 'Add', 'plus', 'link')}</div>
     <section class="panel">${db.printers.map((p) => btn('edit-printer', `<span class="grow">${esc(p.name)}<small>${esc(p.url)}</small></span>${i('chevron-right')}`, 'printer', 'listbtn', p.id) + printCode.button(p)).join('') || btn('add-printer', 'Connect a printer', 'printer', 'listbtn')}${bambuButton()}</section>
     <div class="headline minor"><h2>OrcaSlicer</h2><span class="pill ${db.slicer ? 'ready' : 'failed'}">${db.slicer ? 'Installed' : 'Missing'}</span></div>
-    <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}</section>
+    <section class="panel forge-tools">${btn('system','<span class="grow">Workshop health<small>Storage, printers & diagnostics</small></span>'+i('chevron-right',16),'gauge','listbtn')}
+    ${btn('bug-logs','<span class="grow">Bug logs<small>Transfer details, errors & reports</small></span>'+i('chevron-right',16),'file-text','listbtn')}</section>
     <div id="systems">${studio.summary()}</div>
     <section class="panel pad"><h3>Printer, process & filament profiles</h3><p>Import JSON or a preset bundle from OrcaSlicer. Only supported values are applied. Imported scripts are excluded. Edit G-code under Printers.</p>${btn('profile', 'Import profiles', 'upload', 'wide')}
     ${db.profiles.map((p) => `<div class="row divided"><span class="grow">${esc(p.name)}<small>${esc(p.type)} · ${p.fields.length} settings</small></span>${ib('del-profile', 'trash-2', 'Delete profile', p.id)}</div>`).join('')}
@@ -1738,7 +1791,8 @@ const actions = {
   ...consoleView.actions,
   'mf-browse': () => navTo('library/manyfold'),
   ...featured.actions,
-  ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast}),
+  'check-file': checkFile,
+  ...operations({api,$,esc,btn,sheet,pairs,link,note,date,find,duration,getLS,saveLS,toast,confirmAction}),
   ...studio.actions,
   ...plateTools.actions,
   ...nex.actions,

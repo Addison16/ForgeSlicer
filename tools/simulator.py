@@ -17,7 +17,7 @@ from io import BytesIO
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
 MAX_UPLOAD = 128 * 1024**2
@@ -234,13 +234,23 @@ def make_app(*, duration=120, queue=False, corrupt=False, camera=True) -> FastAP
         }
 
     @app.get("/server/files/gcodes/{name}")
-    async def download(name: str):
+    async def download(name: str, request: Request):
         if not machine.file or name != machine.name:
             raise HTTPException(404)
-        return Response(
-            machine.file if not machine.corrupt else b"; simulated change\n",
-            media_type="application/octet-stream",
-        )
+        data = machine.file if not machine.corrupt else b"; simulated change\n"
+        header = request.headers.get("range", "")
+        if match := re.fullmatch(r"bytes=([0-9]{1,10})-([0-9]{1,10})", header):
+            start, stop = int(match[1]), min(int(match[2]) + 1, len(data))
+            if start >= stop:
+                raise HTTPException(416)
+            if start or stop < len(data):
+                return Response(
+                    data[start:stop],
+                    status_code=206,
+                    media_type="application/octet-stream",
+                    headers={"Content-Range": f"bytes {start}-{stop - 1}/{len(data)}"},
+                )
+        return Response(data, media_type="application/octet-stream")
 
     @app.post("/printer/print/start")
     async def start(payload: dict):

@@ -85,6 +85,61 @@ export function operations(ui) {
     a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 60000)
   }
+  const eventDetails = (e) => [
+    e.reason, e.route && `${e.route} · port ${e.port}`, e.status && `HTTP ${e.status}`,
+    e.bytes != null ? `${e.bytes.toLocaleString()}${e.total ? ' / ' + e.total.toLocaleString() : ''} bytes`
+      : e.total && `${e.total.toLocaleString()} bytes`,
+    e.block && `${e.block / 1024} KiB blocks`, e.attempt > 1 && `attempt ${e.attempt}`,
+    e.ms != null && `${e.ms} ms`, e.line && `line ${e.line}`, e.exit != null && `exit ${e.exit}`,
+  ].filter(Boolean).join(' · ')
+
+  async function bugLogs(_, button) {
+    const { events, limit, version } = await api('system/logs')
+    if (!button.isConnected) return
+    const failed = events.filter((e) => e.result === 'Failed').length
+    const rows = events.map((e) =>
+      `<li><div class="row"><strong class="grow">${esc(e.stage)}</strong>
+        <span class="pill ${e.result === 'OK' ? 'ready' : e.result === 'Failed' ? 'failed' : ''}">${esc(e.result)}</span></div>
+        <small>${esc(new Date(e.at * 1000).toLocaleString())}${e.ref ? ' · #' + esc(e.ref) : ''}</small>
+        <p>${esc(eventDetails(e))}</p></li>`,
+    ).join('')
+    sheet(
+      'Bug logs',
+      `<div class="version-card"><small>FORGESLICE ${esc(version)}</small>
+       <h3>${events.length} events · ${failed} failed</h3>
+       <p>Up to ${limit} recent events stay on this server. Reports exclude names, addresses, keys and G-code.</p></div>` +
+      (events.length
+        ? '<div class="row equal gap">' + btn('copy-logs', 'Copy report', 'copy', 'primary') +
+          btn('save-logs', 'Save', 'download') + '</div><div id="copy-status" role="status"></div>'
+        : note('No events yet. A transfer or error will appear here.')) +
+      '<div class="row gap">' + btn('bug-logs', 'Refresh', 'refresh-cw', 'link') +
+      (events.length ? btn('clear-logs', 'Clear logs', 'trash-2', 'link') : '') + '</div>' +
+      `<ol id="bug-events">${rows}</ol>`,
+    )
+    $('#bug-events').report = 'ForgeSlice ' + version + ' · ' + new Date().toISOString() + '\n' +
+      events.map((e) => {
+        const { at, ...details } = e
+        return new Date(at * 1000).toISOString() + ' ' + JSON.stringify(details)
+      }).join('\n')
+  }
+
+  async function copyLogs() {
+    const text = $('#bug-events').report
+    const status = $('#copy-status')
+    try {
+      await navigator.clipboard.writeText(text)
+      status.textContent = 'Report copied.'
+    } catch {
+      // A phone on plain LAN HTTP may not have clipboard access.
+      status.innerHTML = '<label>Copy the selected report<textarea rows="4" readonly></textarea></label>'
+      const field = $('textarea', status)
+      field.value = text
+      field.focus()
+      field.select()
+      if (document.execCommand?.('copy')) status.textContent = 'Report copied.'
+    }
+  }
+
   const money = (value) => '$' + value.toFixed(2)
   function estimate(id) {
     const job = find('jobs', id)
@@ -158,6 +213,17 @@ export function operations(ui) {
   }
   return {
     system: health,
+    'bug-logs': bugLogs,
+    'copy-logs': copyLogs,
+    'save-logs': () => download('ForgeSlice-bug-report.txt', $('#bug-events').report, 'text/plain'),
+    'clear-logs': () => ui.confirmAction(
+      'Clear bug logs?', 'Delete the local diagnostic events? Job and transfer history will stay intact.',
+      'Clear logs', async () => {
+        const heading = $('#sheet .sheethead')
+        await api('system/logs', undefined, 'DELETE')
+        if (heading.isConnected) await bugLogs('', heading)
+      }, 'danger',
+    ),
     'probe-printers': probe,
     'system-report': () =>
       download(

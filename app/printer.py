@@ -22,9 +22,16 @@ import anyio
 import httpx
 from fastapi.responses import Response, StreamingResponse
 
+from . import buglog
+
 
 class PrinterError(ValueError):
     """Safe error for the authenticated UI. Never include upstream bodies or URLs."""
+
+    def __init__(self, message, *, reason="", status=None):
+        super().__init__(message)
+        self.reason = reason
+        self.http_status = status
 
 
 class StartBlocked(PrinterError):
@@ -123,14 +130,30 @@ def _check_response(response: httpx.Response, device: str = "Moonraker"):
     if response.status_code in (401, 403):
         if device == "Camera":
             raise PrinterError("Camera access denied. Check camera permissions.")
-        raise PrinterError("Moonraker access denied. Check your API key and trusted clients.")
+        raise PrinterError(
+            "Moonraker access denied. Check your API key and trusted clients.",
+            reason="HTTP",
+            status=response.status_code,
+        )
     if response.is_redirect:
         raise PrinterError(f"{device} redirected the request. Configure the final address.")
     if device == "Moonraker" and response.status_code in (408, 502, 503, 504):
-        raise _Interrupted(f"Moonraker or its proxy returned HTTP {response.status_code}.")
+        raise _Interrupted(
+            f"Moonraker or its proxy returned HTTP {response.status_code}.",
+            reason="HTTP",
+            status=response.status_code,
+        )
     if response.status_code == 413 and device == "Moonraker":
-        raise PrinterError("The file exceeds the upload limit on Moonraker or its proxy (HTTP 413).")
-    raise PrinterError(f"{device} returned HTTP {response.status_code}. Check the device and its logs.")
+        raise PrinterError(
+            "The file exceeds the upload limit on Moonraker or its proxy (HTTP 413).",
+            reason="HTTP",
+            status=413,
+        )
+    raise PrinterError(
+        f"{device} returned HTTP {response.status_code}. Check the device and its logs.",
+        reason="HTTP",
+        status=response.status_code,
+    )
 
 
 def _number(value, default=None):
@@ -148,21 +171,51 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _bounds(response, offset, block):
+    """Validate contiguous single ranges. Return exclusive end and whole-file length."""
+    headers = response.headers
+    length = headers.get("content-length")
+    if length is not None:
+        if not re.fullmatch(r"[0-9]{1,10}", length) or not 0 < int(length) <= _MAX_GCODE:
+            raise PrinterError("Invalid G-code length.", reason="Invalid length")
+        length = int(length)
+    if headers.get("content-encoding", "identity").lower() != "identity":
+        raise PrinterError("Unexpected encoding for G-code.", reason="Invalid range")
+    if response.status_code == 200 and "content-range" not in headers:
+        return length, length
+    match = re.fullmatch(
+        r"bytes ([0-9]{1,10})-([0-9]{1,10})/([0-9]{1,10})", headers.get("content-range", ""), re.I
+    )
+    if response.status_code == 206 and match:
+        first, last, total = map(int, match.groups())
+        if (
+            first == offset < total <= _MAX_GCODE
+            and last + 1 == min(offset + block, total)
+            and length in (None, last + 1 - first)
+        ):
+            return last + 1, total
+    raise PrinterError("Invalid byte range from Moonraker or its proxy.", reason="Invalid range")
+
+
+def _interrupted(exc, device="Moonraker", command=False):
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        message = f"Could not connect to {device}. Check the address, port and network."
+    elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        message = f"The request to {device} timed out."
+    else:
+        message = f"The connection to {device} was interrupted."
+    if command:
+        message += " Check the printer before trying again."
+    return _Interrupted(message, reason=type(exc).__name__)
+
+
 @asynccontextmanager
 async def _network(seconds: int, device="Moonraker", command=False):
     try:
         async with asyncio.timeout(seconds):
             yield
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, OSError) as exc:
-        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-            message = f"Could not connect to {device}. Check the address, port and network."
-        elif isinstance(exc, (httpx.TimeoutException, TimeoutError)):
-            message = f"The request to {device} timed out."
-        else:
-            message = f"The connection to {device} was interrupted."
-        if command:
-            message += " Check the printer before trying again."
-        raise _Interrupted(message) from None
+        raise _interrupted(exc, device, command) from None
 
 
 def _discovered_url(base: str, raw: str) -> str | None:
@@ -242,10 +295,11 @@ async def _decode_frames(response: httpx.Response) -> AsyncIterator[bytes]:
 
 
 class Printer:
-    def __init__(self, config: dict, *, transport=None):
+    def __init__(self, config: dict, *, transport=None, trace=None):
         self.config = validate_config(config)
         self.url = self.config["url"]
         self.transport = transport
+        self.trace = trace or buglog.Transfer(self.url, enabled=False)
 
     def _client(self, *, camera=False, transfer=False) -> httpx.AsyncClient:
         # A fresh camera client prevents sharing cookies or a Moonraker API key
@@ -271,7 +325,11 @@ class Printer:
     @asynccontextmanager
     async def _exclusive(self):
         # Do not let delayed button presses wait in line, especially print starts.
-        lock = _locks.setdefault((asyncio.get_running_loop(), self.url), asyncio.Lock())
+        # Saved web and direct connections to the same K1 share the action lock.
+        key = self.url
+        if key.startswith("http://") and key.endswith(":7125") and httpx.URL(key).path == "/":
+            key = key.removesuffix(":7125")
+        lock = _locks.setdefault((asyncio.get_running_loop(), key), asyncio.Lock())
         if lock.locked():
             raise PrinterError("A printer action is already in progress.")
         async with lock:
@@ -289,7 +347,10 @@ class Printer:
                     if len(raw) > 2 * 1024 * 1024:
                         raise PrinterError("Moonraker response exceeds the size limit.")
         if command and not raw.strip():
-            raise _Interrupted("Moonraker returned an empty reply. Check the printer before trying again.")
+            raise _Interrupted(
+                "Moonraker returned an empty reply. Check the printer before trying again.",
+                reason="Lost reply",
+            )
         try:
             body = json.loads(raw)
         except (ValueError, RecursionError):
@@ -361,8 +422,10 @@ class Printer:
             out["camera"] = out["snapshot"] = any(feeds[0])
         if isinstance(data, PrinterError):
             if for_print and isinstance(data, _Interrupted):
+                self.trace.log("Retry", error=data)
                 await asyncio.sleep(0.4)
                 return await self._status(client)
+            self.trace.metrics["status"] = data.http_status
             out["message"] = str(data)
             return out
         objects = _mapping(_mapping(data).get("status"))
@@ -399,8 +462,11 @@ class Printer:
         idle = state in ("standby", "complete", "cancelled")
         if for_print and idle and isinstance(queue, _Interrupted):
             # Refresh both reads so an old idle state cannot authorize a start.
+            self.trace.log("Retry", error=queue)
             await asyncio.sleep(0.4)
             return await self._status(client)
+        if isinstance(queue, PrinterError):
+            self.trace.metrics["status"] = queue.http_status
         queue_error = str(queue) if isinstance(queue, PrinterError) else ""
         queue = _mapping(queue)
         waiting = queue.get("queued_jobs")
@@ -502,6 +568,7 @@ class Printer:
         async with self._exclusive(), self._client(transfer=True) as client:
             try:
                 size = path.stat().st_size
+                self.trace.metrics["total"] = size
                 if not 0 < size <= _MAX_GCODE:
                     raise PrinterError("G-code file is empty or larger than 1 GiB.")
                 checksum = await asyncio.to_thread(_digest, path)
@@ -533,36 +600,92 @@ class Printer:
                 )
             return {"filename": filename, "size": size, "checksum": checksum}
 
-    async def _verify(self, client, filename: str, checksum: str):
-        # Restart an interrupted GET and digest from byte zero, never the upload.
-        for attempt in range(2):
+    async def verify_file(self, path: Path, filename: str):
+        """Check an acknowledged upload without sending any command or modifying the printer."""
+        filename = _filename(filename)
+        async with self._exclusive():
             try:
-                return await self._verify_once(client, filename, checksum)
-            except PrinterError as exc:
-                if attempt or not isinstance(exc, _Interrupted):
-                    raise StartBlocked(f"G-code verification failed. {exc}") from None
-                await asyncio.sleep(0.4)
+                checksum = await asyncio.to_thread(_digest, path)
+            except OSError:
+                raise PrinterError("Unable to read the local G-code file.") from None
+            await self._verify(filename, checksum, "File check")
 
-    async def _verify_once(self, client, filename: str, checksum: str):
-        # Moonraker's upload checksum covers the original upload, not any
-        # subsequent preprocessing or external replacements. Verify again.
-        remote = hashlib.sha256()
-        size = 0
-        async with _network(300):
-            async with client.stream(
-                "GET",
-                self.url + "/server/files/gcodes/" + filename,
-                timeout=httpx.Timeout(45, connect=5),
-                headers={"Cache-Control": "no-cache"},
-            ) as response:
-                _check_response(response)
-                async for chunk in response.aiter_bytes():
-                    size += len(chunk)
-                    if size > _MAX_GCODE:
-                        raise PrinterError("Printer file exceeds the 1 GiB limit.")
-                    remote.update(chunk)
-        if not size or not hmac.compare_digest(remote.hexdigest(), checksum):
-            raise PrinterError("G-code on printer differs from the reviewed slice. Print blocked.")
+    async def _verify(self, filename: str, checksum: str, stage="Verification"):
+        # Reuse a socket only for these read-only requests. The final status and
+        # start use a separate client. The deadline covers all blocks and retries.
+        try:
+            with self.trace.step(stage):
+                async with _network(600), self._client() as client:
+                    await self._verify_blocks(client, filename, checksum)
+        except PrinterError as exc:
+            raise StartBlocked(f"G-code verification failed. {exc}") from None
+
+    async def _verify_blocks(self, client, filename, checksum):
+        digest = hashlib.sha256()
+        offset = failures = retries = 0
+        total = validator = None
+        block = 1024 * 1024
+        while True:
+            # Commit only a complete response. A broken stream cannot add bytes
+            # twice or leave an unchecked gap in the digest.
+            info = self.trace.metrics = dict(
+                offset=offset, bytes=offset, total=total, block=block, attempt=failures + 1
+            )
+            try:
+                async with client.stream(
+                    "GET",
+                    self.url + "/server/files/gcodes/" + filename,
+                    timeout=httpx.Timeout(45, connect=5),
+                    headers={
+                        "Cache-Control": "no-cache",
+                        "Range": f"bytes={offset}-{offset + block - 1}",
+                    },
+                ) as response:
+                    info["status"] = response.status_code
+                    _check_response(response)
+                    full = response.status_code == 200
+                    end, size = _bounds(response, offset, block)
+                    tag = response.headers.get("etag") or response.headers.get("last-modified")
+                    if offset and (size != total or validator != tag):
+                        raise PrinterError(
+                            "The printer file changed during verification.", reason="File changed"
+                        )
+                    info["total"] = size
+                    # A server ignoring Range may serve the entire file. Never
+                    # append that full response to an already verified prefix.
+                    candidate = hashlib.sha256() if full else digest.copy()
+                    count = 0 if full else offset
+                    async for chunk in response.aiter_bytes():
+                        count += len(chunk)
+                        info["bytes"] = count
+                        if count > _MAX_GCODE or (end is not None and count > end):
+                            raise PrinterError("Unexpected G-code length.", reason="Invalid length")
+                        candidate.update(chunk)
+                    if end is not None and count != end:
+                        raise _Interrupted("The G-code download ended early.", reason="Short read")
+            except (httpx.HTTPError, OSError) as exc:
+                error = _interrupted(exc)
+            except _Interrupted as exc:
+                error = exc
+            else:
+                digest, offset, total, validator = candidate, count, size, tag
+                failures = 0
+                if full or offset == total:
+                    break
+                continue
+            failures += 1
+            retries += 1
+            if retries > 8 or failures >= (3 if info["bytes"] > offset else 2):
+                raise error
+            self.trace.log("Retry", error=error)
+            block = max(16 * 1024, block // 8)
+            await asyncio.sleep(0.4)
+
+        if not offset or not hmac.compare_digest(digest.hexdigest(), checksum):
+            raise PrinterError(
+                "G-code on printer differs from the reviewed slice. Print blocked.",
+                reason="Checksum mismatch",
+            )
 
     async def _command(self, client, endpoint, **kwargs):
         result = await self._request(
@@ -575,29 +698,37 @@ class Printer:
             **kwargs,
         )
         if result != "ok":
-            raise _Interrupted("Command not confirmed. Check the printer before trying again.")
+            raise _Interrupted(
+                "Command not confirmed. Check the printer before trying again.", reason="Lost reply"
+            )
 
     async def start(self, filename: str, checksum: str) -> dict:
         filename = _filename(filename)
         if not isinstance(checksum, str) or not re.fullmatch("[a-f0-9]{64}", checksum):
             raise PrinterError("Missing or invalid slice checksum.")
         async with self._exclusive(), self._client(transfer=True) as client:
-            await self._verify(client, filename, checksum)
-            state = await self._status(client, for_print=True)
-            if not state["ready"]:
-                reason = state["message"] or "Printer is not idle."
-                raise StartBlocked(f"Final printer check failed. {reason}")
-            try:
-                await self._command(client, "/printer/print/start", json={"filename": filename})
-            except _Interrupted:
-                # The command may already be running. Never submit it twice.
-                for delay in (0, 1):
-                    await asyncio.sleep(delay)
-                    current = await self._status(client)
-                    if current["filename"] == filename and current["state"] in ("printing", "paused"):
-                        break
-                else:
-                    raise
+            await self._verify(filename, checksum)
+            with self.trace.step("Readiness"):
+                state = await self._status(client, for_print=True)
+                if not state["ready"]:
+                    reason = state["message"] or "Printer is not idle."
+                    raise StartBlocked(f"Final printer check failed. {reason}", reason="Not ready")
+            with self.trace.step("Start"):
+                try:
+                    await self._command(client, "/printer/print/start", json={"filename": filename})
+                except _Interrupted as exc:
+                    self.trace.log("Checking", error=exc)
+                    # The command may already be running. Never submit it twice.
+                    for delay in (0, 1):
+                        await asyncio.sleep(delay)
+                        current = await self._status(client)
+                        if current["filename"] == filename and current["state"] in (
+                            "printing",
+                            "paused",
+                        ):
+                            break
+                    else:
+                        raise
             return {"filename": filename, "started": True}
 
     async def control(self, action: str, params: dict | None = None) -> dict:

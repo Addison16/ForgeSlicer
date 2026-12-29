@@ -14,8 +14,8 @@ MODELS, JOBS, PROFILES = [DATA / x for x in ("models", "jobs", "profiles")]
 
 
 @contextmanager
-def database():
-    conn = sqlite3.connect(DATA / "forge.db", timeout=10)
+def database(timeout=10):
+    conn = sqlite3.connect(DATA / "forge.db", timeout=timeout)
     try:
         with conn:
             yield conn
@@ -28,6 +28,7 @@ def init():
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with database() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS bug_log (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS items (kind TEXT, id TEXT, created REAL, body TEXT, PRIMARY KEY(kind,id))"
         )

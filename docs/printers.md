@@ -34,6 +34,10 @@ Restart with `--queue` to test a blocked start while another job is waiting. Use
 5. Slice a small sample with a known filament profile. Inspect the first layer, filament settings, build area and estimated usage. Use **Upload only** first. In Fluidd or Mainsail, inspect the transferred file and compare its start and end macros with a known working job.
 6. With the correct material loaded, the plate empty and an operator at the printer, select the intended destination and confirm **Print**. Stay with the printer through homing, probing, purging and the first layer. Check the actual motion and adhesion.
 
+**Direct LAN route.** The ForgeSlice server contacts the saved printer address. You can open ForgeSlice on your phone by name and still send every printer request to a local IP. To keep a working web connection, add the same private IP as a separate printer on port 7125 and check **Live**. Confirm both entries lead to the same physical printer.
+
+For a plain HTTP port 80 entry, **Send to** and **Check file only** prefer a single saved port 7125 entry on that exact private IP with the same machine and default G-code. Both connections must have no URL prefix or stored API key. Check the displayed name, route and port before confirming. You can still select the original entry. ForgeSlice never guesses a printer from its model, resolves a hostname to choose a different printer, or switches connections mid-transfer.
+
 The built-in profiles call `START_PRINT EXTRUDER_TEMP=… BED_TEMP=…` and `END_PRINT`. The printer's installed macros decide probe and startup behavior. Confirm the expected syntax on any customized setup. ForgeSlice relies on the operator's machine selection and physical checks. It cannot identify an installed nozzle, prove a plate is empty or confirm that a particular probe calibration is valid.
 
 To add printer-specific commands, open **Settings → Printers → Start & end G-code**. See [editing and reviewing SimpleAF templates](orca.md#edit-start-and-end-g-code). Saving changes never runs the commands or edits firmware macros.
@@ -82,7 +86,17 @@ Check the printer and **Live** or Fluidd before sending anything again. A lost r
 | Start blocked | The upload was acknowledged. File verification or the final printer check failed before the start command. Check for a changed file, a busy printer or a pending queue entry. |
 | Start unconfirmed | The start may have succeeded. Check the active filename on the printer and the queue before sending another job. |
 
-ForgeSlice retries interrupted verification and readiness reads once. A lost start reply triggers up to two status checks. Only the exact file reported as printing or paused confirms that start. If the phone alone loses the response, it looks up the original request in job history. None of these checks resends the file or start command.
+For **Start blocked** or **Uploaded**, open **Transfer history → Check file only**. Select the saved connection and tap **Verify G-code**. This reads the existing printer file and compares it with the local slice. It never uploads, queues or starts anything. A successful check leaves the original history intact. **Print** still requires confirmation, a fresh upload and a new verification.
+
+Verification requests 1 MiB blocks and backs off to smaller requests on interruption. It retries from the last complete block. If the server ignores byte ranges, ForgeSlice checks the entire response from byte zero. A changed file, invalid range, exhausted retry budget or ten-minute verification deadline blocks the start. ForgeSlice still requires a matching SHA-256 digest, an idle printer and a clear queue.
+
+ForgeSlice retries an interrupted readiness check once. A lost start reply triggers up to two status checks. Only the exact file reported as printing or paused confirms that start. If the phone alone loses the response, it looks up the original request in job history. None of these checks resends the file or start command.
+
+## Bug logs
+
+Open **Settings → Bug logs** or tap **Bug logs** after a failed transfer. Match the short reference in the job history to the related events. The list shows the newest events first. A retry during verification records the bytes received, block size and available HTTP or connection error details. A later successful verification means the full file matched. An unconfirmed start always warrants checking the actual printer.
+
+**Copy report** and **Save** include up to 200 recent events with UTC timestamps, versions, connection types and port numbers. The log also covers model import, slicing, printer control, server and browser errors. Reports omit addresses, printer and file names, credentials, raw messages and G-code. The log stays in the local data volume until events roll off or you choose **Clear logs**. Clearing logs preserves jobs and transfer history. Earlier versions have no diagnostic records.
 
 ## References
 
