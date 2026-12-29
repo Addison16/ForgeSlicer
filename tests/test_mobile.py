@@ -97,6 +97,7 @@ class Mobile(unittest.TestCase):
                     "test_plugin_",
                     "test_jobs_refresh",
                     "test_jobs_slice_warnings",
+                    "test_phone_transfer_loss",
                     "test_partial_search",
                     "test_nexprint",
                     "test_featured",
@@ -1412,6 +1413,53 @@ class Mobile(unittest.TestCase):
         self.act("control", "cancel")
         self.act("confirm")
         p.wait_for_selector("[data-v=pause]", state="hidden")
+        self.assertFalse(self.errors)
+
+    def test_phone_transfer_loss(self):
+        p = self.p
+        port = local_port()
+        sim = self.start(port, "/server/webcams/list", "tools.simulator", "--port", str(port))
+        self.act("pick-printer")
+        p.fill("[name=url]", sim)
+        p.fill("[name=name]", "Transfer simulator")
+        p.click("#printer [type=submit]")
+        p.wait_for_selector("#camera")
+        p.set_viewport_size({"width": 320, "height": 700})
+        p.set_input_files("#upload", {
+            "name": "Downloads – bracket (2).STL", "mimeType": "model/stl",
+            "buffer": (ROOT / "samples" / "axis.stl").read_bytes(),
+        })
+        p.wait_for_selector("#fitmsg.good")
+        p.click("#slice")
+        p.wait_for_selector("#slider", timeout=45000)
+        sends = []
+
+        def disconnect(route):
+            sends.append(route.request.post_data_json["request_id"])
+            if len(sends) == 2:
+                # Only the second request reaches ForgeSlice. Its reply never reaches the phone.
+                self.assertEqual(route.fetch().status, 200)
+            route.fulfill(status=504, body="Gateway timeout")
+
+        p.route("**/api/jobs/*/send", disconnect)
+
+        def confirm():
+            self.act("transfer", "start")
+            for box in p.locator("#transfer input").all():
+                box.check()
+            p.click("#transfer button")
+
+        confirm()
+        p.get_by_role("button", name="Check Live").wait_for()
+        self.assertIn("before sending again", p.inner_text("#sheet"))
+        self.assertFalse(p.locator("#transfer").count())
+        self.assertTrue(p.locator("#sheet").evaluate("e => e.scrollWidth <= e.clientWidth"))
+        self.assertEqual(len(sends), 1)
+        self.act("close")
+        confirm()
+        p.wait_for_selector('#display-message:has-text("Simulated print in progress")')
+        self.assertEqual(len(sends), 2)
+        self.assertNotEqual(sends[0], sends[1])
         self.assertFalse(self.errors)
 
     def test_partial_search_retry_and_library(self):

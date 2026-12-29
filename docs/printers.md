@@ -71,6 +71,19 @@ ForgeSlice relays video through the authenticated app. Camera requests never rec
 - Progress uses Klipper's virtual SD card file position. Remaining time is an estimate from the printing duration and file progress. A lengthy startup or a change of layer complexity can move that estimate. Layer counts depend on `SET_PRINT_STATS_INFO` in the file.
 - Light control uses SimpleAF's `output_pin light_pin` when present. Speed override applies Klipper's `M220` while printing or paused. Emergency stop calls Moonraker's shutdown endpoint directly. Network controls cannot replace an operator at the machine.
 
+## When a transfer stops
+
+Check the printer and **Live** or Fluidd before sending anything again. A lost reply can occur after the printer has already started. In **Jobs**, open the original slice and expand **Transfer history**. The file on the printer has a unique `ForgeSlice-…gcode` name even if the model came from your phone.
+
+| Message | What to check |
+| --- | --- |
+| Printer check failed before upload | Check the selected printer, current temperatures in **Live**, the Moonraker address and any queue or access message. ForgeSlice has not uploaded this copy. |
+| Upload unconfirmed | The file might already be in Fluidd. ForgeSlice sent the upload with printing off and issued no start command. Check the filename and any upload size limit on the printer or proxy. |
+| Start blocked | The upload was acknowledged. File verification or the final printer check failed before the start command. Check for a changed file, a busy printer or a pending queue entry. |
+| Start unconfirmed | The start may have succeeded. Check the active filename on the printer and the queue before sending another job. |
+
+ForgeSlice retries interrupted verification and readiness reads once. A lost start reply triggers up to two status checks. Only the exact file reported as printing or paused confirms that start. If the phone alone loses the response, it looks up the original request in job history. None of these checks resends the file or start command.
+
 ## References
 
 - [SimpleAF K1 Moonraker configuration](https://github.com/pellcorp/creality/blob/main/k1/moonraker.conf), [webcam configuration](https://github.com/pellcorp/creality/blob/main/k1/webcam.conf) and [Fluidd proxy](https://github.com/pellcorp/creality/blob/main/k1/nginx/fluidd)

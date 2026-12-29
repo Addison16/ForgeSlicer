@@ -1614,6 +1614,39 @@ class Api(unittest.TestCase):
         self.assertEqual(client.post(endpoint, json=incompatible).status_code, 400)
         self.assertEqual(self.device.upload.await_count, 3)
 
+    def test_transfer_errors_identify_the_stage_and_persist_in_job_history(self):
+        client = self.connected()
+        printer = self.printer(client)
+        job = store.put("jobs", dict(machine="k1max", state="ready", history=[]))
+        endpoint = "/api/jobs/" + job["id"] + "/send"
+        payload = dict(
+            printer=printer["id"], revision=printer["revision"], start=True,
+            bed_clear=True, profile_checked=True, request_id="a" * 16,
+        )
+        self.device.status.return_value = {"ready": False, "message": "Moonraker access denied."}
+        error = client.post(endpoint, json=payload)
+        self.assertIn("before upload. Moonraker access denied", error.json()["detail"])
+        self.device.upload.assert_not_awaited()
+        self.device.status.return_value = {"ready": True}
+        for digit, method, exc, state in (
+            ("1", self.device.upload, main.PrinterError("Timeout"), "upload unconfirmed"),
+            ("2", self.device.start, main.StartBlocked("G-code verification failed."), "start blocked"),
+            ("3", self.device.start, main.PrinterError("Lost reply"), "start unconfirmed"),
+        ):
+            request = {**payload, "request_id": digit * 16}
+            method.side_effect = exc
+            response = client.post(endpoint, json=request)
+            method.side_effect = None
+            self.assertEqual(response.status_code, 400)
+            event = self.ok(client.get("/api/jobs"))[0]["history"][0]
+            self.assertEqual(event["state"], state)
+            self.assertEqual(event["detail"], response.json()["detail"])
+            self.assertIn(str(exc), event["detail"])
+            self.assertIn("Print start unconfirmed" if digit == "3" else "no start command", event["detail"])
+            self.assertIn("Already submitted", client.post(endpoint, json=request).json()["detail"])
+        self.assertEqual(self.device.upload.await_count, 3)
+        self.assertEqual(self.device.start.await_count, 2)
+
     def test_transfer_usage_guard(self):
         client = self.connected()
         for failed in (True, False):
