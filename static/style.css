@@ -2576,9 +2576,12 @@ body.desktop header,body.desktop nav:not(:empty) {display:none}
 }
 
 /* Printer camera checks and workshop-wide alerts */
-.ai-tabs { background: var(--bg); padding: 4px; gap: 3px; margin: 16px 0; border-radius: 15px }
-.ai-tabs button { color: var(--sub); background: none; border: 0; font-size: 14px; min-height: 42px }
+.ai-tabs { display: grid; grid-template-columns: 1fr 1.2fr 1fr; background: var(--bg); padding: 4px; gap: 3px; margin: 16px 0; border-radius: 15px }
+.ai-tabs:has([data-source="obico"]) { grid-template-columns: repeat(2, 1fr) }
+.ai-tabs button { color: var(--sub); background: none; border: 0; padding: 3px; min-width: 0; white-space: normal; font-size: 13px; min-height: 44px }
 .ai-tabs [aria-pressed="true"] { color: var(--orange); background: var(--soft); border-radius: 12px }
+.ai-builtin strong { display: flex; align-items: center; gap: 8px; font-size: 15px }
+.ai-builtin .ic { color: var(--orange) }
 #ai-form [hidden] { display: none }
 #ai-form p { font-size: 13px; margin-block: 12px }
 #ai-form .ai-login { background: white; color: #101114; margin: 0 0 8px; border-radius: 24px; font-size: 15px }

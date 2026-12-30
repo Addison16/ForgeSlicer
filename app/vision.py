@@ -14,7 +14,7 @@ import httpx
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import chatgpt
+from . import chatgpt, detector
 from .chatgpt import Problem
 
 LABELS = {
@@ -52,7 +52,7 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+@-]{0,199}")
 
 class Server(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    source: Literal["chatgpt", "ollama", "compatible", "obico"] = "chatgpt"
+    source: Literal["chatgpt", "ollama", "compatible", "builtin", "obico"] = "chatgpt"
     url: str = Field("", max_length=512)
     account: str = Field("", max_length=64)
     key: str | None = Field(None, pattern=r"^[!-~]{0,512}$", repr=False, exclude=True)
@@ -139,6 +139,10 @@ def local_url(server):
 
 def validate(options, obico):
     """Discard unrelated fields so changing providers cannot forward credentials."""
+    if options.source == "builtin":
+        return Options(
+            source="builtin", mode=options.mode, interval=options.interval, threshold=options.threshold
+        )
     if options.source == "obico":
         if not obico:
             raise Problem("Configure Obico on the server first.")
@@ -202,6 +206,8 @@ async def _headers(account):
 
 async def models(server, transport=None):
     """Only fetch the provider selected by the operator. Never fall back to another service."""
+    if server.source in ("builtin", "obico"):
+        return []
     try:
         async with (
             asyncio.timeout(25),
@@ -363,6 +369,17 @@ def _result(text):
     return data["finding"], data["confidence"]
 
 
+def description(settings, finding, confidence):
+    if settings.source == "builtin":
+        label = {
+            "clear": "No spaghetti detected",
+            "uncertain": "Inconclusive",
+            "spaghetti": "Possible spaghetti",
+        }[finding]
+        return f"{label} · Spaghetti score {confidence}/100"
+    return f"{LABELS[finding]} ({confidence}%)"
+
+
 async def check(settings, printer, transport=None, current=lambda: True, previous=b""):
     try:
         async with asyncio.timeout(18):
@@ -376,9 +393,20 @@ async def check(settings, printer, transport=None, current=lambda: True, previou
         digest = hashlib.sha256(frame).digest()
         if digest == previous:
             raise Problem("Camera image repeated. Check that the feed is live.")
-        encoded = base64.b64encode(frame).decode()
         if not current():
             raise Problem("Monitor settings changed. Skipped this image.")
+        if settings.source == "builtin":
+            # Never construct an HTTP client or select a remote fallback in this mode.
+            try:
+                async with asyncio.timeout(30):
+                    score = await asyncio.to_thread(detector.score, frame)
+            except Exception:
+                raise Problem("Built-in detector unavailable. Check the ForgeSlice installation.") from None
+            if score is None:
+                raise Problem("Camera view too small or unclear. Check the lighting and camera in Live.")
+            finding = "spaghetti" if score >= 85 else "clear" if score <= 15 else "uncertain"
+            return finding, score, digest
+        encoded = base64.b64encode(frame).decode()
         async with (
             asyncio.timeout(45),
             httpx.AsyncClient(

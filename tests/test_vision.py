@@ -241,6 +241,35 @@ class Watcher(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private", sent[0])
         self.assertNotIn("@", sent[0])
 
+    async def test_builtin_scores_require_fresh_frames_and_pause_only_once(self):
+        simulator = make_app()
+        machine = simulator.state.machine
+        machine.name, machine.state = "workshop.gcode", "printing"
+        device = Printer(self.row, transport=httpx.ASGITransport(app=simulator))
+        self.enterContext(patch.object(monitor, "Printer", return_value=device))
+        options = vision.Options(source="builtin", mode="pause", threshold=95)
+        self.row = store.put("printers", dict(self.row, vision=options.model_dump()))
+
+        async def tick(score):
+            machine.advanced += 10
+            self.state.next_check = 0
+            with patch.object(vision.detector, "score", return_value=score) as inference:
+                await monitor._poll(CONFIG, self.row, self.state, transport=self.transport)
+                inference.assert_called_once()
+
+        for value in (95, 94, 99, None, 98):
+            await tick(value)
+            self.assertEqual(machine.state, "printing")
+        await tick(95)
+        self.assertEqual(machine.state, "paused")
+        self.assertEqual(sum("Print paused" in text for text in self.notices), 1)
+        self.assertIn("Spaghetti score 95/100", self.notices[-1])
+        self.assertNotIn(machine.name, self.notices[-1])
+        machine.state = "printing"
+        await tick(100)
+        await tick(100)
+        self.assertEqual(machine.state, "printing")
+
     async def test_confirmations_must_be_fresh_distinct_and_consistent(self):
         hit = ("spaghetti", 95, b"1")
         for middle in (

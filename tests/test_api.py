@@ -1441,6 +1441,35 @@ class Api(unittest.TestCase):
         self.assertEqual(self.ok(c.get(route, params=params))["entries"], [])
         self.device.control.assert_not_awaited()
 
+    def test_builtin_monitor_has_no_provider_secrets_or_side_effects_from_test(self):
+        from app import monitor, vision
+
+        self.enterContext(patch.dict(os.environ, DISCORD_WEBHOOK_URL="", OBICO_ML_URL="", OBICO_FRAME_BASE=""))
+        self.enterContext(patch.object(monitor, "Printer", return_value=self.device))
+        self.device.status.return_value = dict(state="standby", filename="")
+        client = self.connected()
+        p = self.printer(client, url="http://192.168.1.4")
+        path = "/api/monitor/printers/" + p["id"]
+        change = dict(revision=p["revision"], options=dict(
+            source="ollama", mode="warn", url="192.168.1.2:11434", model="test-vl", key="secret-only"
+        ))
+        prior = self.ok(client.put(path, json=change))
+        self.assertTrue(prior["has_model_key"])
+        change.update(version=prior["vision_version"])
+        change["options"].update(source="builtin", mode="pause", threshold=95, interval=30)
+        with patch.object(vision, "check", AsyncMock(return_value=("clear", 7, b"x"))):
+            result = self.ok(client.post(path + "/test", json=change))
+        self.assertIn("No spaghetti detected", result["result"])
+        self.device.control.assert_not_awaited()
+        self.assertIn("vision_secret", store.get("printers", p["id"]))
+        saved = self.ok(client.put(path, json=change))
+        self.assertEqual(saved["vision"], vision.Options(
+            source="builtin", mode="pause", threshold=95, interval=30
+        ).model_dump())
+        self.assertNotIn("vision_secret", store.get("printers", p["id"]))
+        self.assertFalse(saved["has_model_key"])
+        self.assertEqual(self.ok(client.post("/api/monitor/models", json={"source": "builtin"})), [])
+
     def test_monitor_privacy_edits_and_connection_scope(self):
         from app import monitor, vision
         from tests.test_monitor import HOOK

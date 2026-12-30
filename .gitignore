@@ -11,3 +11,4 @@ node_modules/
 docker/orca.local
 .forge-update.lock
 docker/.pin-new
+app/dinov2-small.onnx

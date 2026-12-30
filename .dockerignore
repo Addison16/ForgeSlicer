@@ -7,6 +7,7 @@ data
 .venv
 **/__pycache__
 **/*.pyc
+app/dinov2-small.onnx
 node_modules
 tests/*
 !tests/test_orca.py

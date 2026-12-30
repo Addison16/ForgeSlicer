@@ -398,7 +398,7 @@ async def _check(config, row, watch, settings, printer, status, transport):
                 raise vision.Problem("Camera image repeated. Check that the feed is live.")
             watch.digest = digest
             watch.checked_at = time.time()
-            description = f"{vision.LABELS[finding]} ({confidence}%)"
+            description = vision.description(settings, finding, confidence)
             suspect = finding not in ("clear", "uncertain") and confidence >= settings.threshold
             confirmed = (
                 suspect
@@ -499,7 +499,7 @@ async def test_frame(row, settings):
             raise vision.Problem("Check the printer camera and Obico connection.") from None
         return {"result": f"Obico score {score:.2f}"}
     finding, confidence, _ = await vision.check(checked, printer)
-    return {"result": f"{vision.LABELS[finding]} ({confidence}%)"}
+    return {"result": vision.description(checked, finding, confidence)}
 
 
 def alerts():

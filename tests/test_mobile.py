@@ -1261,10 +1261,12 @@ class Mobile(unittest.TestCase):
             "**/api/monitor/models",
             lambda route: route.fulfill(json=[{"id": "printer-vl", "label": "Printer vision"}]),
         )
-        p.route(
-            "**/api/monitor/printers/*/test",
-            lambda route: route.fulfill(json={"result": "No visible failure (98%)"}),
-        )
+        def test_photo(route):
+            builtin = route.request.post_data_json["options"]["source"] == "builtin"
+            message = "No spaghetti detected · Spaghetti score 3/100" if builtin else "No visible failure (98%)"
+            route.fulfill(json={"result": message})
+
+        p.route("**/api/monitor/printers/*/test", test_photo)
         self.act("ai-connect")
         p.fill("#ai-address", "127.0.0.1:1455/auth/callback?state=mock&code=example")
         self.act("ai-welcome")
@@ -1289,6 +1291,26 @@ class Mobile(unittest.TestCase):
         p.wait_for_selector('.ai-live:has-text("Ollama · Pause & warn")')
         self.act("ai-monitor")
         self.assertEqual(p.input_value("#ai-form [name=interval]"), "120")
+        p.click('#ai-form [data-source="builtin"]')
+        self.assertEqual(p.locator('#ai-form [data-source]').count(), 3)
+        self.assertEqual(p.locator('#ai-form [name=model], #ai-form [name=url]').count(), 0)
+        self.assertEqual(p.input_value("#ai-form [name=mode]"), "warn")
+        self.assertEqual(p.inner_text("#ai-minimum"), "Min. score")
+        for width in (320, 390):
+            p.set_viewport_size({"width": width, "height": 700})
+            self.assertLessEqual(p.locator("#sheet").evaluate("e => e.scrollWidth - e.clientWidth"), 1)
+        with p.expect_request("**/api/monitor/printers/*/test") as request:
+            p.click("#ai-test")
+        self.assertEqual(request.value.post_data_json["options"]["source"], "builtin")
+        p.wait_for_selector('#ai-result:has-text("Spaghetti score 3/100")')
+        self.assertIn("Test only", p.inner_text("#ai-result"))
+        p.select_option("#ai-form [name=threshold]", "95")
+        p.click('#ai-form [type="submit"]')
+        p.wait_for_selector("#sheet", state="hidden")
+        p.wait_for_selector('.ai-live:has-text("Built-in detector · Warn only")')
+        self.act("ai-monitor")
+        self.assertEqual(p.get_attribute('[data-source="builtin"]', "aria-pressed"), "true")
+        self.assertEqual(p.input_value("#ai-form [name=threshold]"), "95")
         p.click("#ai-off")
         p.wait_for_selector("#sheet", state="hidden")
         p.wait_for_selector('.ai-live:has-text("Off")')
