@@ -560,7 +560,11 @@ export function workshop(ui) {
           $('#desk-status').textContent = 'Orca desktop'
           $('#desk-type').disabled = false
           $('#desktop-view').insertAdjacentHTML('beforeend', '<div id="desk-pan" hidden></div>')
-          viewport = desktopView($('#desktop-view'))
+          viewport = desktopView($('#desktop-view'), rfb, () => {
+            // The login form is pixels on a canvas. iOS needs a native input
+            // focused inside the tap, after noVNC finishes its mouse release.
+            if (bambu.loginVisible()) $('#desk-type').focus({ preventScroll: true })
+          })
           bambu.mount()
           if (projectPath) toast('Choose File → Open, then the folder button → Type project path.')
         })
@@ -584,7 +588,13 @@ export function workshop(ui) {
       field.value = ''
     })
     field.addEventListener('keydown', (e) => {
-      if (screen && ['Enter', 'Backspace'].includes(e.key)) {
+      if (!screen || e.isComposing) return
+      if (e.key === 'Tab') {
+        e.preventDefault()
+        if (e.shiftKey) screen.sendKey(0xffe1, 'ShiftLeft', true)
+        screen.sendKey(65289)
+        if (e.shiftKey) screen.sendKey(0xffe1, 'ShiftLeft', false)
+      } else if (['Enter', 'Backspace'].includes(e.key)) {
         e.preventDefault()
         screen.sendKey(e.key === 'Enter' ? 65293 : 65288)
       }
@@ -664,6 +674,9 @@ export function workshop(ui) {
       'start-shared': key => showPlugins(key, undefined, 'shared'),
       'retry-studio': key => showPlugins(key),
       'bambu-step': bambu.show,
+      'bambu-browser': bambu.browser.open,
+      'bambu-finish': () => bambu.browser.finish(),
+      'bambu-cancel': () => bambu.browser.finish(true),
       'plugin-help': key => showPlugins(key),
       'plugin-refresh': installed,
       'maker-review': makerReview,

@@ -8,13 +8,13 @@ export DISPLAY=:9 XDG_RUNTIME_DIR=/tmp/runtime LIBGL_ALWAYS_SOFTWARE=1
 export WEBKIT_DISABLE_DMABUF_RENDERER=1 GDK_BACKEND=x11 NO_AT_BRIDGE=1
 mkdir -p "$XDG_RUNTIME_DIR" /tmp/.X11-unix
 chmod 700 "$XDG_RUNTIME_DIR"
-rm -f "$wire/orca.sock" "$wire/ready" "$wire/desktop-plugins.json"
+rm -f "$wire/orca.sock" "$wire/ready" "$wire/desktop-plugins.json" "$wire/bambu-login.sock"
 cd /exchange
 Xtigervnc :9 -geometry 1360x864 -depth 24 -nolisten tcp -localhost yes -rfbport -1 \
   -rfbunixpath "$wire/orca.sock" -SecurityTypes None -AlwaysShared=1 -AcceptCutText=0 -SendCutText=0 &
 xpid=$!
 cleanup() {
-  rm -f "$wire/ready" "$wire/orca.sock" "$wire/desktop-plugins.json"
+  rm -f "$wire/ready" "$wire/orca.sock" "$wire/desktop-plugins.json" "$wire/bambu-login.sock"
   for pid in "${heartbeat:-}" "${app:-}" "${inventory:-}" "${wm:-}" "$xpid"; do
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
   done
@@ -50,7 +50,9 @@ test -r "$SSL_CERT_FILE" && test -s "$SSL_CERT_FILE" || {
   echo "Orca cannot read its configured CA certificate bundle." >&2
   exit 1
 }
-/opt/orca/AppRun &
+# AppRun execs orca-slicer. Its HTTP callback prints the full URL to stdout,
+# so keep those messages out of Docker logs, including on a separate studio.
+(export BROWSER=/opt/forge-login FORGE_ORCA_PID="$BASHPID"; exec /opt/orca/AppRun >/dev/null) &
 app=$!
 for count in {1..120}; do
   kill -0 "$app"

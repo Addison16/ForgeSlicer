@@ -9,6 +9,7 @@ import os
 import secrets
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -30,6 +31,7 @@ from . import (
     buglog,
     chatgpt,
     connections,
+    desktop_login,
     desktop_plugins,
     desktop_runtime,
     extensions,
@@ -639,11 +641,23 @@ async def studio_relay(request: Request, action: Literal["open", "read", "write"
     return await studio.relay(request, action, session_id(request), updates.locked)
 
 
+@app.post("/api/studio/bambu-login")
+async def studio_bambu_login(request: Request):
+    return await studio.browser_login(request, session_id(request), updates.locked)
+
+
 @app.get("/api/studio/plugins")
-def installed_plugins():
+async def installed_plugins(request: Request):
     if not studio.ready():
         return {"available": False}
-    return desktop_plugins.inventory(desktop_runtime.wire())
+    wire = desktop_runtime.wire()
+    result = await asyncio.to_thread(desktop_plugins.inventory, wire)
+    if result.get("dialog") == "login" and studio.controls(session_id(request)):
+        with contextlib.suppress(OSError):
+            info = (wire / desktop_login.SOCKET).lstat()
+            if stat.S_ISSOCK(info.st_mode) and -5 <= time.time() - info.st_mtime < desktop_login.TTL:
+                result["browser_login"] = True
+    return result
 
 
 @app.get("/api/studio/makerworld")

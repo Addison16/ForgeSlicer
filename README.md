@@ -4,7 +4,11 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.18
+## New in ForgeSlice 0.6.19
+
+**Bambu sign-in on a phone.** Tap a Login field for the keyboard. With a compatible Orca sign-in link, use **Continue in browser** to sign in through Google. Return the local link to ForgeSlice over HTTPS. [Browser sign-in and tap controls](docs/updates.md#bambu-lab)
+
+## Print monitoring
 
 **Watch for spaghetti without an AI account.** In **Settings → AI print monitoring**, choose **Built-in** to check for tangled filament on the ForgeSlice server’s CPU. Choose **ChatGPT** or **Local model** to check for a wider range of print failures. Try **Test photo** and start with **Warn only**. **Pause and warn** requires two different photos showing the same problem. Check **Live** for the result and **Failure alerts** for optional Discord notifications. [Set up monitoring](docs/monitor.md) · [Built-in detector results and limits](docs/detector.md)
 
@@ -42,7 +46,7 @@ On a single-container install, tapping **Bambu Lab account** starts Orca and ope
 
 ## Bambu Lab sign-in
 
-**Settings → Printers → Bambu Lab account** opens the Orca desktop. If setup is already complete, tap **Home → Bambu Cloud → Login**. The view zooms in for phone use. [First-time setup, verification and printer selection](docs/updates.md#bambu-lab)
+**Settings → Printers → Bambu Lab account** opens the Orca desktop. On **Home → Bambu Cloud → Login**, tap a field for the phone keyboard or select **Google**. When Orca offers a compatible link, **Continue in browser** opens sign-in in a new tab. On a phone, finish by pasting the local return address into ForgeSlice over HTTPS. [Setup, browser sign-in and printer selection](docs/updates.md#bambu-lab)
 
 ## Desktop plug-ins
 

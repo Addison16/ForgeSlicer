@@ -45,6 +45,10 @@ RUN read -r orca_version digest < /opt/orca/forge.lock \
     && printf 'https://github.com/OrcaSlicer/OrcaSlicer/tree/v%s\n' "$orca_version" \
        > /usr/share/doc/forgeslice/OrcaSlicer-source.txt
 COPY docker/desktop.sh /opt/desktop.sh
+# GTK uses the registered HTTPS handler. xdg-open can also use $BROWSER.
+COPY --chmod=0755 app/desktop_login.py /opt/forge-login
+COPY --chmod=0644 docker/forge-login.desktop /usr/share/applications/forge-login.desktop
+RUN mkdir -p /etc/xdg && printf '[Default Applications]\nx-scheme-handler/https=forge-login.desktop\n' > /etc/xdg/mimeapps.list
 COPY docker/install-detector.sh /tmp/
 RUN sh /tmp/install-detector.sh
 COPY app/ app/
