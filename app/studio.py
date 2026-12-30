@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -15,10 +16,11 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 
-from . import desktop_runtime, nexprint, plugins, store
+from . import desktop_login, desktop_plugins, desktop_runtime, nexprint, plugins, store
 
 EXCHANGE = Path("/exchange")
 sessions = set()
+_login_key = secrets.token_bytes(32)
 
 
 def ready():
@@ -86,6 +88,7 @@ async def connect(ws: WebSocket, session, maintenance):
     if not check_origin(ws) or not _permitted(session, maintenance) or not ready() or sessions:
         await ws.close(1008)
         return
+    ws.state.forge_session = session
     sessions.add(ws)
     writer = None
     tasks = []
@@ -186,8 +189,7 @@ def close_relay():
             client.close()
 
 
-async def relay(request, action, session, maintenance):
-    # These POSTs also pass the API's session, Host, size and X-ForgeSlice checks.
+def require_origin(request, *, secure=False):
     # Keep the browser's original HTTPS origin when TLS ends at a reverse proxy.
     origin = request.headers.get("origin", "").lower()
     host = request.headers.get("host", "").lower()
@@ -196,6 +198,67 @@ async def relay(request, action, session, maintenance):
     proxied = site == "same-origin" and origin == f"https://{host}"
     if not host or site not in (None, "same-origin") or not (direct or proxied):
         raise HTTPException(403, "Use ForgeSlice from its own address.")
+    local = request.url.hostname in ("localhost", "127.0.0.1", "::1")
+    if secure and not origin.startswith("https://") and not local:
+        raise HTTPException(403, "Open ForgeSlice over HTTPS for browser sign-in.")
+
+
+def controls(session):
+    screen = next(iter(sessions), None)
+    if isinstance(screen, _Relay):
+        return screen.session == session
+    return isinstance(screen, WebSocket) and screen.state.forge_session == session
+
+
+async def browser_login(request, session, maintenance):
+    require_origin(request, secure=True)
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not controls(session) or not _permitted(session, maintenance) or not ready():
+        raise HTTPException(409, "Reconnect to your Orca desktop and try again.")
+    # Validate explicitly so errors cannot echo ticket data or arbitrary input.
+    action = body.get("action") if isinstance(body, dict) else None
+    if action not in ("open", "finish", "cancel"):
+        raise HTTPException(400, "Choose a sign-in action.")
+    owner = hmac.digest(_login_key, session.encode(), "sha256").hex()
+    message = {"owner": owner, "action": action}
+    if action != "open":
+        attempt = body.get("attempt")
+        if not isinstance(attempt, str) or not re.fullmatch(r"[\w-]{32}", attempt):
+            raise HTTPException(400, "Restart Bambu sign-in.")
+        message["attempt"] = attempt
+    if action == "finish":
+        ticket = body.get("ticket")
+        if not isinstance(ticket, str) or not desktop_login.TICKET.fullmatch(ticket):
+            raise HTTPException(400, "Paste the local return address from this sign-in.")
+        message["ticket"] = ticket
+    wire = desktop_runtime.wire()
+    status = await asyncio.to_thread(desktop_plugins.inventory, wire)
+    if status.get("dialog") != "login" or not controls(session):
+        raise HTTPException(409, "Open Bambu Cloud → Login in Orca first.")
+    try:
+        result = await desktop_login.request(wire, message)
+    except (OSError, ValueError, RecursionError):
+        result = {}
+    if not controls(session) or not _permitted(session, maintenance):
+        raise HTTPException(409, "The desktop connection ended. Check the account in Orca.")
+    if action == "open":
+        url, port, attempt = (result.get(key) for key in ("url", "port", "attempt"))
+        if (desktop_login.browser_url(url) and type(port) is int and 1024 <= port <= 65535
+                and isinstance(attempt, str) and re.fullmatch(r"[\w-]{32}", attempt)):
+            return {"url": url, "port": port, "attempt": attempt}
+    if action == "cancel" and result.get("cancelled") is True:
+        return {"cancelled": True}
+    if action == "finish" and result.get("accepted") is True:
+        return {"accepted": True}
+    raise HTTPException(409, "Check Bambu Cloud in Orca. If still signed out, start a new sign-in.")
+
+
+async def relay(request, action, session, maintenance):
+    # These POSTs also pass the API's session, Host, size and X-ForgeSlice checks.
+    require_origin(request)
     if action == "open":
         if not _permitted(session, maintenance):
             raise HTTPException(423, "ForgeSlice is updating. Try again shortly.")

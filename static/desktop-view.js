@@ -4,7 +4,7 @@ const W = 1360, H = 864
 const clamp = (n, low, high) => Math.max(low, Math.min(n, high))
 const offset = (n, space) => space >= 0 ? space / 2 : clamp(n, space, 0)
 
-export function desktopView(view) {
+export function desktopView(view, rfb, afterTap) {
   const surface = view.querySelector('#desk-surface')
   const pad = view.querySelector('#desk-pan')
   const zoom = document.querySelector('[data-action="zoom"]')
@@ -14,12 +14,16 @@ export function desktopView(view) {
   let target, manual = false, direct = true, gesture
 
   function place(size, x, y, anchorX = width / 2, anchorY = height / 2) {
+    const previous = scale
     scale = clamp(size, fit, Math.max(fit, 3))
     left = offset(anchorX - x * scale, width - W * scale)
     top = offset(anchorY - y * scale, height - H * scale)
     Object.assign(surface.style, {
       left: left + 'px', top: top + 'px', width: W * scale + 'px', height: H * scale + 'px',
     })
+    // noVNC normally rescales a frame after ResizeObserver runs. Keep the
+    // picture and the pointer transform in sync even on the very first tap.
+    if (previous !== scale) rfb.scaleViewport = true
     const label = scale > fit ? 'Fit' : 'Zoom'
     if (zoom.textContent !== label) zoom.textContent = label
   }
@@ -150,6 +154,7 @@ export function desktopView(view) {
         clientX, clientY, bubbles: true, cancelable: true, buttons: type === 'mousedown' ? 1 : 0,
       }))
     }
+    if (event.pointerType === 'touch') afterTap()
   }
   pad.onpointercancel = cancel
   pad.onlostpointercapture = event => {

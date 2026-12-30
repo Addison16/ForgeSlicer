@@ -895,6 +895,66 @@ class Mobile(unittest.TestCase):
         self.assertFalse(p.locator("#desk-surface").count())
         self.assertFalse(self.errors)
 
+    def test_plugin_bambu_browser_login(self):
+        p = self.p
+        info = {"available": True, "dialog": "login", "network_library": True, "bounds": [696, 0, 658, 864]}
+        self.mock_studio(info)
+        calls = []
+        target = "https://bambulab.com/sign-in?source=portal&to=%2Fsign-in%2Fcallback"
+
+        def handle(route):
+            body = route.request.post_data_json
+            calls.append(body)
+            if body["action"] == "open":
+                route.fulfill(json={"url": target, "port": 40111, "attempt": "a" * 32})
+            else:
+                info.pop("browser_login", None)
+                route.fulfill(json={"accepted": True})
+
+        p.route("**/api/studio/bambu-login", handle)
+        self.act("settings")
+        self.act("bambu-account")
+        p.wait_for_selector('#desk-surface[data-focus="login"]')
+        p.evaluate("""() => {
+            const canvas = document.createElement("canvas")
+            canvas.style.cssText = "width:100%;height:100%"
+            document.querySelector("#desk-surface").append(canvas)
+        }""")
+        p.touchscreen.tap(200, 245)
+        self.assertTrue(p.evaluate("document.activeElement.id === 'desk-type'"))
+        p.keyboard.type("Hi!")
+        p.keyboard.press("Tab")
+        self.assertEqual(p.evaluate("keys.map(k => k[0])"), [72, 105, 33, 65289])
+        self.assertFalse(calls)
+        info["browser_login"] = True
+        p.wait_for_selector("#bambu-open")
+        link = p.locator("#bambu-open")
+        self.assertEqual(link.get_attribute("href"), target)
+        self.assertEqual(link.get_attribute("target"), "_blank")
+        self.assertIn("noreferrer", link.get_attribute("rel"))
+        self.assertEqual(calls, [{"action": "open"}])
+        for width in (320, 390):
+            p.set_viewport_size({"width": width, "height": 700})
+            self.assertTrue(p.locator("#sheet").evaluate("el => el.scrollWidth <= el.clientWidth"))
+        field = p.locator("#bambu-return")
+        local = "http://localhost:40111/?ticket=disposable.sample"
+        for wrong in (
+            "password", local.replace("40111", "40333"), local.replace("localhost", "example.org"),
+            local + "&access_token=never", local + "&ticket=another", local + "#refresh_token=never",
+        ):
+            field.fill(wrong)
+            self.act("bambu-finish")
+            p.wait_for_selector("#sheet .problem .note")
+            self.assertEqual(field.input_value(), "")
+            self.assertEqual(len(calls), 1)
+        field.fill(local + "&redirect_url=https://bambulab.com")
+        self.act("bambu-finish")
+        p.wait_for_selector("#bambu-return", state="detached")
+        self.assertEqual(calls[1:], [{"action": "finish", "attempt": "a" * 32, "ticket": "disposable.sample"}])
+        self.assertNotIn("disposable.sample", p.evaluate("JSON.stringify([localStorage,sessionStorage,location.href])"))
+        self.assertEqual(p.evaluate("keys.length"), 4)
+        self.assertFalse(self.errors)
+
     def test_plugin_bambu_account(self):
         p = self.p
         info = {"available": True, "network_library": True, "plugins": [], "bambu_hint": "home"}

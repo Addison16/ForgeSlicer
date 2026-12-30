@@ -4,6 +4,7 @@ import os
 import secrets
 import subprocess
 import time
+from pathlib import Path
 from urllib.parse import urljoin
 from urllib.request import urlopen
 
@@ -48,6 +49,48 @@ def check_wizard(page):
     }""", arg=state["bounds"])
 
 
+def check_browser_login(page):
+    """Send real taps and keys through noVNC into a disposable GTK form."""
+    script = Path(__file__).with_name("desktop_login_check.py").read_text()
+    with subprocess.Popen(
+        ["docker", "compose", "exec", "-T", "-e", "DISPLAY=:9", "-e", "HOME=/studio",
+         "studio", "python", "-I", "-c", script],
+    ) as fixture:
+        try:
+            page.wait_for_selector('#desk-surface[data-focus="login"]', timeout=15000)
+            state = page.request.get(urljoin(page.url, "/api/studio/plugins")).json()
+            assert state.get("dialog") == "login"
+            x, y, width, height = state["bounds"]
+            assert 380 <= width <= 430 and 320 <= height <= 420
+
+            def tap(row):
+                canvas = page.locator("#desktop-view canvas").bounding_box()
+                page.touchscreen.tap(
+                    canvas["x"] + canvas["width"] * (x + width / 2) / 1360,
+                    canvas["y"] + canvas["height"] * (y + row * height) / 864,
+                )
+
+            tap(0.32)
+            expect(page.locator("#desk-type")).to_be_focused()
+            page.keyboard.insert_text("Forge+7!")
+            tap(0.78)
+            page.wait_for_selector("#bambu-open", timeout=12000)
+            expect(page.locator("#bambu-open")).to_have_attribute("href", "https://bambulab.com/sign-in?source=portal")
+            # Never follow the link. Exercise the one-time return with a local fixture.
+            port = page.locator("#bambu-return").evaluate("el => el.portNumber")
+            page.fill("#bambu-return", f"http://localhost:{port}/?ticket=disposable.ticket")
+            with page.expect_response("**/api/studio/bambu-login") as done:
+                page.click("[data-action=bambu-finish]")
+            assert done.value.json() == {"accepted": True}
+            expect(page.locator("#bambu-return")).to_have_count(0)
+            assert fixture.wait(timeout=8) == 0
+        finally:
+            if fixture.poll() is None:
+                fixture.terminate()
+    check_wizard(page)
+    print("Bambu phone tap, typing, button and test callback passed through the packaged desktop.")
+
+
 def blocked_websocket(browser, password):
     """Require real noVNC pixels and Bambu guidance with the upgrade blocked."""
     page = browser.new_page(viewport={"width": 440, "height": 956}, is_mobile=True, has_touch=True)
@@ -72,6 +115,7 @@ def blocked_websocket(browser, password):
     expect(page.locator("#desk-coach")).to_contain_text("Bambu Lab")
     expect_pixels(page)
     check_wizard(page)
+    check_browser_login(page)
     assert page.request.get(url + "/api/updates").json()["studio_state"] == "busy"
     with page.expect_response("**/api/studio/relay/close") as closed:
         page.click("[data-action=leave-studio]")
@@ -200,6 +244,7 @@ with sync_playwright() as pw:
     """)
     page.tap('[data-action=bambu-step][data-v=setup]')
     check_wizard(page)
+    check_browser_login(page)
     page.click("[data-action=guide-end]")
     expect(page.locator("#desk-status")).to_have_text("Orca desktop")
     page.click("[data-action=exchange]")

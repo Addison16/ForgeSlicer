@@ -1,7 +1,10 @@
-// Sign-in and plug-in approval stay inside Orca. Guide buttons frame the live
+import { browserLogin } from './bambu-login.js'
+
+// Orca initiates sign-in and owns the account. Guide buttons frame the live
 // window, never click guessed screen coordinates or infer successful sign-in.
 export function bambuAccount(ui, focus) {
   const { $, api, btn, ib, report } = ui
+  const browser = browserLogin(ui)
   let active = false, page = '', status = {}, timer, generation = 0
   const steps = { setup: 'Setup', home: 'Account', login: 'Login', device: 'Printer', prompt: 'Orca message' }
   const button = (id, label) => btn('bambu-step', label, '', 'compact', id)
@@ -58,8 +61,11 @@ export function bambuAccount(ui, focus) {
       text = status.dialog === 'download' ? 'Review the Bambu network plug-in download in Orca. Follow any restart instructions there.' :
         'Read Orca’s message before choosing an option. If the cloud agent is unavailable, check the network plug-in in Preferences → Online.'
       controls = button('prompt', 'Center message') + zoom('corner', 'Zoom to ×')
+    } else if (page === 'login' && status.browser_login) {
+      text = 'Orca has a Bambu sign-in link ready for this browser.'
+      controls = btn('bambu-browser', 'Browser sign-in', 'globe', 'compact primary') + button('login', 'Center login')
     } else if (page === 'login') {
-      text = 'Check for Bambu Lab before typing. If you see Orca Cloud, close × and use the lower Bambu Cloud row. Tap a field, then type below.'
+      text = 'Check for Bambu Lab. Tap Google or System Browser Login to use this browser. For email, tap a field to type. Tab moves focus and Enter selects.'
       controls = button('login', 'Center login') +
         (status.bounds ? zoom('fields', 'Zoom fields') + zoom('corner', 'Zoom to ×') : button('home', 'Account view'))
     } else {
@@ -87,6 +93,7 @@ export function bambuAccount(ui, focus) {
     if (!active) return
     if (['next', 'online', 'plugin', 'fields', 'corner'].includes(next)) return focus(next, status.bounds)
     if (!Object.hasOwn(steps, next)) return
+    if (page === 'login' && next !== 'login') $('#desk-type')?.blur()
     page = next
     render()
     frame()
@@ -94,6 +101,7 @@ export function bambuAccount(ui, focus) {
   function pause() {
     clearTimeout(timer)
     generation++
+    browser.reset()
   }
   function mount() {
     if (!active) return
@@ -112,7 +120,8 @@ export function bambuAccount(ui, focus) {
         if (gen !== generation) return
         const before = status
         if (info?.available) status = info
-        const changed = before.bambu_hint !== status.bambu_hint || before.network_library !== status.network_library
+        const changed = before.bambu_hint !== status.bambu_hint || before.network_library !== status.network_library ||
+          before.browser_login !== status.browser_login
         if (!page || before.dialog !== status.dialog || (page === 'setup' && changed && !status.dialog)) {
           show(recommended())
         } else {
@@ -120,6 +129,7 @@ export function bambuAccount(ui, focus) {
           // Stable polls must not undo a user's zoom or drag.
           if (status.bounds && String(before.bounds) !== String(status.bounds)) frame()
         }
+        if (page === 'login' && status.browser_login && !before.browser_login) browser.open()
       }
       if (gen === generation) timer = setTimeout(refresh, 1000)
     }
@@ -128,6 +138,8 @@ export function bambuAccount(ui, focus) {
   }
   return {
     active: () => active,
+    loginVisible: () => active && page === 'login' && status.dialog === 'login' && !status.browser_login,
+    browser,
     open() {
       active = true
       page = ''

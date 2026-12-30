@@ -496,6 +496,47 @@ class Api(unittest.TestCase):
         self.assertIsNone(store.get("updates", "desktop"))
         self.assertEqual(c.post(path + "read", headers=headers).status_code, 410)
 
+    def test_desktop_browser_handoff(self):
+        c = self.connected()
+        path = "/api/studio/bambu-login"
+        start = {"action": "open"}
+        self.assertEqual(self.client().post(path, json=start).status_code, 401)
+        self.assertEqual(c.post(path, json=start).status_code, 409)
+        self.enterContext(patch.object(main.studio, "ready", return_value=True))
+        status = self.enterContext(patch.object(main.desktop_plugins, "inventory", return_value={}))
+        reader, writer = AsyncMock(spec=asyncio.StreamReader), MagicMock(spec=asyncio.StreamWriter)
+        self.enterContext(patch.object(main.studio, "_open_display", return_value=(reader, writer)))
+        screen = self.ok(c.post("/api/studio/relay/open"))
+        offer = {"url": "https://bambulab.com/sign-in?source=portal", "port": 40111, "attempt": "a" * 32}
+        call = self.enterContext(patch.object(main.desktop_login, "request", new_callable=AsyncMock))
+        guest = self.client()
+        self.ok(guest.post("/api/login", json={"password": self.key}))
+        self.assertEqual(guest.post(path, json=start).status_code, 409)
+        for headers in ({"origin": "https://other.test"}, {"sec-fetch-site": "cross-site"}):
+            self.assertEqual(c.post(path, json=start, headers=headers).status_code, 403)
+        with patch.object(main.updates, "locked", return_value=True):
+            self.assertEqual(c.post(path, json=start).status_code, 409)
+        invalid = {"action": "finish", "attempt": offer["attempt"], "ticket": "never&code=no"}
+        result = c.post(path, json=invalid)
+        self.assertEqual(result.status_code, 400)
+        self.assertNotIn("never", result.text)
+        self.assertEqual(c.post(path, json=start).status_code, 409)
+        call.assert_not_awaited()
+        status.return_value = {"dialog": "login"}
+        call.return_value = dict(offer, url="https://bambulab.com.evil.test/sign-in?source=portal")
+        self.assertEqual(c.post(path, json=start).status_code, 409)
+        call.return_value = dict(offer, unrelated="private")
+        opened = c.post(path, json=start)
+        self.assertEqual(opened.headers["cache-control"], "no-store")
+        self.assertEqual(self.ok(opened), offer)
+        owner = call.await_args.args[1]["owner"]
+        call.return_value = {"accepted": True, "private": "not returned"}
+        body = dict(invalid, ticket="disposable.sample", port=4444, redirect_url="https://other.test")
+        self.assertEqual(self.ok(c.post(path, json=body)), {"accepted": True})
+        self.assertEqual(call.await_args.args[1], dict(invalid, ticket="disposable.sample", owner=owner))
+        c.post("/api/studio/relay/close", headers={"X-ForgeSlice-Desktop": screen["token"]})
+        self.assertEqual(c.post(path, json=body).status_code, 409)
+
     def test_desktop_relay_proxy_and_lost_session(self):
         path = "/api/studio/relay/"
         self.enterContext(patch.object(main.studio, "ready", return_value=True))

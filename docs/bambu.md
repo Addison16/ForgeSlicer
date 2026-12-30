@@ -31,9 +31,11 @@ Bambu says printers keep sharing [status without authorization](https://blog.bam
 - ForgeSlice remembers the printer and camera certificates when you add it and checks them before sending the access code again. If the certificate changes, edit the printer and re-enter the code. Add printers on a network you trust.
 - The access code is stored on your server and never returned to the browser. It is included in backups.
 
-## Why there is no Bambu account sign-in
+## Using a Bambu account in Orca
 
-No public sign-in for third-party apps was found in Bambu's documentation as of December 2026. Bambu calls its cloud [a private service governed by its user agreement](https://blog.bambulab.com/setting-the-record-straight-on-cloud-access-and-community/), does not allow software to impersonate its own clients, and points people who want more control to Bambu Connect, LAN Mode and Developer Mode.
+For cloud printing, [start sign-in in Orca](updates.md#bambu-lab). On compatible plug-ins you can complete Google sign-in in a regular browser and return a one-time ticket to Orca. The account stays in the shared Orca profile. Anyone who can control that desktop may be able to use the account.
+
+ForgeSlice has no independent Bambu Cloud client. Bambu describes its cloud as [a private service governed by its user agreement](https://blog.bambulab.com/setting-the-record-straight-on-cloud-access-and-community/). Local printer discovery and live monitoring still work with the printer access code.
 
 ## Test without a printer
 
