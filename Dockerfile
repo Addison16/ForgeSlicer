@@ -45,6 +45,8 @@ RUN read -r orca_version digest < /opt/orca/forge.lock \
     && printf 'https://github.com/OrcaSlicer/OrcaSlicer/tree/v%s\n' "$orca_version" \
        > /usr/share/doc/forgeslice/OrcaSlicer-source.txt
 COPY docker/desktop.sh /opt/desktop.sh
+COPY docker/install-detector.sh /tmp/
+RUN sh /tmp/install-detector.sh
 COPY app/ app/
 COPY profiles/ profiles/
 COPY samples/ samples/
@@ -65,6 +67,16 @@ PY
 COPY --chmod=0444 tests/test_orca.py /opt/forge-checks/test_orca.py
 RUN python -m unittest discover -s /opt/forge-checks -p test_orca.py -v
 COPY --chown=10001:10001 static/ static/
+# Exercise the packaged model without a network connection or any printer.
+RUN --network=none python - <<'PY'
+from io import BytesIO
+from PIL import Image
+from app import detector, vision
+with Image.open('static/gallery/helix.webp') as photo:
+    data = BytesIO()
+    photo.convert('RGB').save(data, 'JPEG')
+    assert 0 <= detector.score(vision._prepare(data.getvalue())) <= 15
+PY
 # Keep the exchange writable on read-only standalone installs. Compose supplies its own mount.
 VOLUME ["/exchange"]
 EXPOSE 8486

@@ -1,7 +1,7 @@
 // Per-printer monitoring, shared by Settings and Live. No model credentials in browser storage.
 const pendingKey = 'forge.pendingChatGPT'
 const usage = '<a class="link" href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a>'
-const provider = { chatgpt: 'ChatGPT', ollama: 'Ollama', compatible: 'Local model', obico: 'Obico' }
+const provider = { chatgpt: 'ChatGPT', ollama: 'Ollama', compatible: 'Local model', builtin: 'Built-in detector', obico: 'Obico' }
 
 export function printMonitor(ui) {
   const { $, api, btn, i, opt, esc, sheet, note, close, current, selected, updated, toast, report, inspect, date } = ui
@@ -17,7 +17,7 @@ export function printMonitor(ui) {
   function panel() {
     const printers = current().printers
     const count = printers.filter(p => active(p).mode !== 'off').length
-    const hint = count ? `Watching ${count} of ${printers.length} · Manage printers` : 'ChatGPT or a local vision model'
+    const hint = count ? `Watching ${count} of ${printers.length} · Manage printers` : 'ChatGPT, local model or built-in detector'
     return `<div class="headline minor"><h2>Print monitoring</h2></div><section class="panel">
       ${row('ai-monitor', 'scan-line', 'AI print monitoring', hint)}
       ${row('ai-channel', 'bell', 'Failure alerts', channel() ? 'In ForgeSlice and Discord' : 'In ForgeSlice · Connect Discord')}</section>`
@@ -46,15 +46,15 @@ export function printMonitor(ui) {
     const source = account ? 'chatgpt' : saved.source || 'chatgpt'
     const tab = (value, title) => `<button type="button" data-source="${value}">${title}</button>`
     sheet('AI print monitoring', `<form id="ai-form" autocomplete="off">
-      <p>Checks for spaghetti, loose parts, layer shifts, warping, collapsed supports and nozzle buildup while printing.</p>
       <label>Printer<select name="printer">${current().printers.map(d => opt(d.id, d.name, p.id)).join('')}</select></label>
-      <div class="ai-tabs row equal">${tab('chatgpt', 'ChatGPT')}${tab('local', 'Local model')}${current().monitor.obico ? tab('obico', 'Obico') : ''}</div>
+      <div class="ai-tabs" role="group" aria-label="Detector">${tab('chatgpt', 'ChatGPT')}${tab('local', 'Local model')}${tab('builtin', 'Built-in')}${current().monitor.obico ? tab('obico', 'Obico') : ''}</div>
+      <p id="ai-scope">Checks for spaghetti, loose parts, layer shifts, warping, collapsed supports and nozzle buildup while printing.</p>
       <div id="ai-model"></div>
       <div id="ai-policy">
         <label>When a failure is detected<select name="mode">${opt('warn', 'Warn only', saved.mode)}${opt('pause', 'Pause and warn', saved.mode)}</select></label>
         <div class="fields" id="ai-timing">
           <label>Check every<select name="interval">${[30,60,120,300].map(n => opt(n, n < 60 ? '30 seconds' : n / 60 + ' min', saved.interval || 60)).join('')}</select></label>
-          <label>Min. confidence<select name="threshold">${[85,90,95].map(n => opt(n, n+'%', saved.threshold || 90)).join('')}</select></label>
+          <label><span id="ai-minimum">Min. confidence</span><select name="threshold">${[85,90,95].map(n => opt(n, n+'%', saved.threshold || 90)).join('')}</select></label>
         </div>
         <p id="ai-explain"></p>
         <small>${channel() ? 'Warnings appear in ForgeSlice and Discord.' : 'In-app warnings only. Set up Discord under Failure alerts for notifications while away.'}</small>
@@ -63,7 +63,7 @@ export function printMonitor(ui) {
           <button type="button" id="ai-test">${i('camera', 18)} Test photo</button>
           <button type="submit" class="primary">${saved.mode === 'off' ? 'Enable' : 'Save'}</button>
         </div>
-        <small>Test photo sends one snapshot for analysis. It cannot pause a print.</small>
+        <small>Test photo checks one snapshot. It cannot pause a print.</small>
       </div>
       ${saved.mode !== 'off' ? '<button type="button" id="ai-off" class="wide danger">Turn off monitoring</button>' : ''}
     </form>`)
@@ -178,13 +178,23 @@ export function printMonitor(ui) {
     function select(kindName) {
       reset()
       ++loadId
+      if (kind && kind !== kindName) field('mode').value = 'warn'
       kind = kindName
       for (const tab of form.querySelectorAll('[data-source]'))
         tab.setAttribute('aria-pressed', String(tab.dataset.source === kind))
       $('#ai-timing').hidden = kind === 'obico'
+      $('#ai-scope').hidden = kind === 'obico' || kind === 'builtin'
+      $('#ai-minimum').textContent = kind === 'builtin' ? 'Min. score' : 'Min. confidence'
+      for (const item of field('threshold').options)
+        item.textContent = item.value + (kind === 'builtin' ? ' / 100' : '%')
       $('#ai-policy').hidden = false
       if (kind === 'chatgpt') chat()
       else if (kind === 'local') local()
+      else if (kind === 'builtin') content.innerHTML = `<div class="ai-builtin">
+        <strong>${i('scan-line', 18)} Built-in spaghetti detector</strong>
+        <p>Checks for tangled filament only. Photos stay on this ForgeSlice server. No account, GPU or model server needed.</p>
+        <small>Higher scores mean stronger signs of spaghetti. Start with Warn only to check your camera angle and lighting.</small>
+      </div>`
       else content.innerHTML = '<p>Use the Obico detector configured on this server. Checks run about every 10 seconds.</p>'
       explain()
     }
@@ -193,7 +203,7 @@ export function printMonitor(ui) {
       if (form.dataset.busy) return
       reset()
       const test = action === 'test', body = payload(action === 'off')
-      if (action !== 'off' && kind !== 'obico' && !body.options.model)
+      if (action !== 'off' && (kind === 'local' || kind === 'chatgpt') && !body.options.model)
         return report(Error('Choose a vision model first.'))
       form.dataset.busy = '1'
       const fields = [...form.elements]

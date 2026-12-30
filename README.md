@@ -4,9 +4,9 @@
 
 [Release notes](https://github.com/Addison16/ForgeSlicer/releases/latest) · [Docker image](https://github.com/users/Addison16/packages/container/forgeslicer) · [Unraid and Compose setup](docs/registry.md) · [Apache 2.0](LICENSE) · [Container notices](docker/NOTICES.md)
 
-## New in ForgeSlice 0.6.17
+## New in ForgeSlice 0.6.18
 
-**Catch spaghetti and other visible failures.** In **Settings → AI print monitoring**, choose a printer and connect ChatGPT or a local vision model. Try **Test photo**, then select **Warn only** or **Pause and warn**. Two different photos must flag the same problem. Check **Live** for the result and **Failure alerts** for optional Discord notifications. [Set up monitoring](docs/monitor.md)
+**Watch for spaghetti without an AI account.** In **Settings → AI print monitoring**, choose **Built-in** to check for tangled filament on the ForgeSlice server’s CPU. Choose **ChatGPT** or **Local model** to check for a wider range of print failures. Try **Test photo** and start with **Warn only**. **Pause and warn** requires two different photos showing the same problem. Check **Live** for the result and **Failure alerts** for optional Discord notifications. [Set up monitoring](docs/monitor.md) · [Built-in detector results and limits](docs/detector.md)
 
 ## Upload progress
 
@@ -69,7 +69,7 @@ On a single-container install, tapping **Bambu Lab account** starts Orca and ope
 | **Live → Console** | [Follow Moonraker messages](docs/printers.md#printer-console) under the camera. Expand to search, filter alerts or hold the scroll position. |
 | **Settings → About ForgeSlice** | Check the installed application version and open its release notes or license. |
 
-**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.17` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
+**Docker for Linux x86-64** · Use `ghcr.io/addison16/forgeslicer:0.6.18` to pin the release, or `ghcr.io/addison16/forgeslicer:latest` for current builds. The [registry guide](docs/registry.md) covers upgrades and automatic updates for both the web app and Orca desktop.
 
 [Printer setup](docs/printers.md) · [Updates and plug-ins](docs/updates.md) · [Nexprint on mobile](docs/nexprint.md) · [Build plan](docs/PLAN.md) · [Test record](docs/VALIDATION.md)
 
@@ -126,7 +126,7 @@ This builds the app and an isolated printer simulator. The first build downloads
 | Slice | 0.4, 0.6 and 0.8 mm nozzles. PLA, PETG, ABS, ASA and TPU. Layer height, shell, infill, tree or normal supports, adhesion, raft, temperatures, ironing, flow, speed and cost. |
 | Jobs | Background slice queue, cancellation, persistent job history, layer slider, weight, estimated time and cost, G-code downloads and re-slicing. Sending and starting each require a deliberate action. |
 | Live | Printer console, display messages, local MJPEG or JPEG camera, expanded view, temperatures, layer count, progress, time estimate, light, speed, pause, resume, cancellation and emergency stop. |
-| Optional | [Spoolman](docs/spools.md) material selection, supply warnings and manually confirmed usage. [AI print monitoring and Discord alerts](docs/monitor.md) with ChatGPT, Ollama, compatible local servers or Obico. Optional integrations default to off. |
+| Optional | [Spoolman](docs/spools.md) material selection, supply warnings and manually confirmed usage. [AI print monitoring and Discord alerts](docs/monitor.md) with ChatGPT, a local vision model, the built-in spaghetti detector or a configured Obico server. Optional integrations default to off. |
 
 ## Boundaries
 

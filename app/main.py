@@ -1412,7 +1412,7 @@ class ModelSearch(vision.Server):
 
 @app.post("/api/monitor/models")
 async def vision_models(b: ModelSearch):
-    if b.source == "obico":
+    if b.source in ("obico", "builtin"):
         return []
     return await vision.models(vision.with_key(b, item("printers", b.printer)) if b.printer else b)
 

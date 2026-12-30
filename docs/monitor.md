@@ -6,9 +6,9 @@ ForgeSlice can check a photo from a printer while a print runs, even with your p
 
 1. In **Live**, make sure you can see the part and the bed. Use the camera controls to check still images. For a Bambu printer, see [LAN live view and control access](bambu.md).
 2. Choose a printer in **AI print monitoring**. If you have two connections to one printer, use just one for monitoring.
-3. Choose **ChatGPT** or **Local model** below. If you already run Obico, you can also choose **Obico**.
+3. Choose **ChatGPT**, **Local model** or **Built-in**. If you already run Obico, you can also choose **Obico**. Switching detectors selects **Warn only** until you choose a response and save it.
 4. Tap **Test photo**. This requests one new snapshot and shows the model response, even while idle. It cannot send a printer command, notify Discord or enable background checks. An empty bed may give an inconclusive result.
-5. Choose a response and tap **Enable**. With the defaults, the server checks about once a minute and waits for two different photos showing the same failure at 90% confidence or higher. Choose 30 seconds, 1, 2 or 5 minutes and a threshold of 85%, 90% or 95%. A minute between checks means up to about 60 image requests per hour per active printer. Analysis time or a busy server can extend the interval.
+5. Choose a response and tap **Enable**. For the three main options the server checks about once a minute by default. It waits for two consecutive, different photos showing the same failure at or above the threshold. Choose 30 seconds, 1, 2 or 5 minutes and a threshold of 85, 90 (default) or 95. A minute between checks means up to about 60 image requests per hour per active printer. Analysis time or a busy server can extend the interval.
 6. Inspect the warning and the printer before using **Resume**. To stop, select the printer again and tap **Turn off monitoring**. Changing the configured camera, printer address or machine clears that printer’s custom monitoring settings.
 
 ## ChatGPT
@@ -34,9 +34,15 @@ Use a server reachable **from the ForgeSlice container**. Enter a trusted privat
 
 Some model lists include text-only models. Use **Test photo** to check compatibility. A response must contain one allowed finding and an integer confidence from 0 to 100. The app rejects incomplete responses, arbitrary actions and extra fields. Use a server that processes requests on your hardware. ForgeSlice rejects known Ollama cloud tags and remote models, but a proxy can still forward images elsewhere. [Ollama vision guide](https://docs.ollama.com/capabilities/vision)
 
+## Built-in
+
+Choose **Built-in** to watch for tangled filament using the CPU on the ForgeSlice server. The Docker image includes the detector. No account, GPU, API key or separate model server is required. ForgeSlice processes the photo in memory and never sends it to an AI service in this mode.
+
+Use **Test photo** to check a normal print. The spaghetti score ranges from 0 to 100. A higher score means a stronger visual match to spaghetti. Scores of 16–84 are inconclusive. A score of 85 or more reports possible spaghetti, but only scores reaching your chosen minimum count toward a warning or pause. A score of 99 does not imply 99% accuracy. Small tangles, unusual camera angles, poor lighting and low contrast can fool the detector. Check [test results and training details](detector.md) before enabling automatic pause.
+
 ## What prompts a warning
 
-ForgeSlice looks for substantial spaghetti, a detached part, severe layer shifts or warping, collapsed prints or supports, and nozzle buildup. Small defects and hidden faults such as a clog may be invisible. Confidence is the model’s estimate, not a measured success rate. Bad lighting, unusual geometry and camera movement can cause misses or false alarms. Keep supervising the printer.
+ChatGPT and local vision models check for substantial spaghetti, a detached part, severe layer shifts or warping, collapsed prints or supports, and nozzle buildup. The built-in detector checks for spaghetti only. Small defects and hidden faults such as a clog may be invisible. Model confidence is an estimate. Bad lighting, unusual geometry and camera movement can cause misses or false alarms. Keep supervising the printer.
 
 Automatic checks run only while the printer reports printing. Inconclusive, inconsistent, low-confidence, repeated or failed checks interrupt confirmation. The model cannot send commands. **Pause and warn** allows one pause attempt per observed job. Immediately before the command, ForgeSlice verifies the saved settings and the active print, including the filename and reported progress. A locked printer or missing filename gets a manual warning. If the pause cannot be confirmed, check the printer immediately. No automatic retry, resume, cancel or emergency stop is sent. A new job, monitor edit, printer edit or restart resets the in-memory tracking. Network checks cannot rule out a job change at the exact moment a command arrives.
 
@@ -112,6 +118,6 @@ If using the optional override, first stop and remove the detector container wit
 
 ## Verification
 
-Run `python -m unittest tests.test_chatgpt tests.test_monitor tests.test_vision` from the project root. Tests exercise local mock transports, one-time frame retrieval, invalid hosts, duplicate events, alert timing and shutdown without sending any external requests.
+Run `python -m unittest tests.test_chatgpt tests.test_monitor tests.test_vision tests.test_detector` from the project root. Tests exercise local mock transports, one-time frame retrieval, invalid hosts, duplicate events, alert timing and shutdown without sending any external requests. The production Docker build also tests the packaged detector with networking disabled.
 
 References include [Discord's webhook API](https://docs.discord.com/developers/resources/webhook) and [Obico's standalone detection API and scoring guidance](https://github.com/TheSpaghettiDetective/obico-server/tree/release/ml_api).
